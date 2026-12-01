@@ -2,6 +2,7 @@ import { Seo } from "~/components/Seo";
 import { For } from "solid-js";
 import { Button } from "~/components/Button";
 import { Card } from "~/components/Card";
+import { ContactLink } from "~/components/ContactLink";
 import { CodeBlock } from "~/components/CodeBlock";
 import { Icon, type IconName } from "~/components/Icon";
 import { Sky } from "~/components/Sky";
@@ -163,8 +164,8 @@ export default function Cloud() {
 					</div>
 					<p class={styles.footnote}>
 						Prices exclude VAT, added at checkout for your country. Need more, a
-						dedicated deployment or SSO? Enterprise is custom. The CRDT engine
-						itself is free and open source:{" "}
+						dedicated deployment or SSO? <ContactLink />. The CRDT engine itself
+						is free and open source:{" "}
 						<a href="/pricing">compare what each option includes</a>.
 					</p>
 				</section>

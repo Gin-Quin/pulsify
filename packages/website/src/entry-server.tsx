@@ -21,6 +21,11 @@ export default createHandler(() => (
 					<script
 						innerHTML={`try{if(localStorage.getItem("theme")==="light")document.documentElement.dataset.theme="light"}catch{}`}
 					/>
+					<script
+						defer
+						data-domain="pulsify.cloud"
+						src="https://analytics.talers.io/js/script.file-downloads.outbound-links.tagged-events.js"
+					/>
 					{assets}
 				</head>
 				<body>

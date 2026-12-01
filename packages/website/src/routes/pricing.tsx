@@ -10,6 +10,7 @@ import {
 } from "~/components/account";
 import { Button } from "~/components/Button";
 import { Card } from "~/components/Card";
+import { ContactLink } from "~/components/ContactLink";
 import { setSignedIn } from "~/components/Header";
 import { Icon, type IconName } from "~/components/Icon";
 import { Sky } from "~/components/Sky";
@@ -212,8 +213,8 @@ export default function Pricing() {
 							<a href="/legal/terms">Terms of Service</a>: they renew until you
 							cancel from the dashboard, and paid periods are not refunded.
 							Above the connection limit of a plan, new sockets are refused and
-							open ones stay open. Need more, a dedicated deployment or SSO?
-							Enterprise is custom.
+							open ones stay open. Need more, a dedicated deployment or SSO?{" "}
+							<ContactLink />.
 						</p>
 						<div class={styles.actions}>
 							<Button href="/cloud" variant="outline">
