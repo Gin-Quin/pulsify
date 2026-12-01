@@ -126,6 +126,7 @@ export function Header() {
 								["/pricing", "Pricing"],
 								["/docs", "Docs"],
 								["/benchmarks", "Benchmarks"],
+								["/blog", "Blog"],
 							]}
 						>
 							{([href, label]) => (

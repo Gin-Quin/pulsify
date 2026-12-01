@@ -92,6 +92,7 @@ export default defineConfig({
 					"/cloud",
 					"/benchmarks",
 					"/demos",
+					"/blog",
 					"/dashboard",
 					"/404.html",
 				],

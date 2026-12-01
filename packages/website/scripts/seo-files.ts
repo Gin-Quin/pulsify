@@ -1,6 +1,7 @@
 // After `vite build`: sitemap.xml, plus llms.txt, llms-full.txt and a Markdown
-// copy of every docs page for AI agents, all read from the prerendered HTML.
+// copy of every docs page and blog article for AI agents, all read from the prerendered HTML.
 import { Glob } from "bun";
+import { articles } from "../src/components/articles";
 import { docsPages } from "../src/components/docsNav";
 import { GITHUB_URL, SITE_URL } from "../src/components/links";
 
@@ -43,10 +44,20 @@ const docs = docsPages.map((entry) => {
 for (const page of docs)
 	await Bun.write(`${root}${page.path.slice(1)}.md`, page.markdown);
 
+const blogPosts = articles.map((entry) => {
+	const page = pages.get(entry.path);
+	if (!page) throw new Error(`${entry.path} was not prerendered`);
+	const article = page.html.match(/<article[^>]*>([\s\S]*?)<\/article>/)?.[1];
+	if (!article) throw new Error(`${entry.path} has no <article>`);
+	return { ...page, markdown: markdown(article) };
+});
+for (const post of blogPosts)
+	await Bun.write(`${root}${post.path.slice(1)}.md`, post.markdown);
+
 const home = pages.get("/")!;
 const link = (page: Page, suffix = "") =>
 	`- [${page.title.replace(/ · .*/, "")}](${SITE_URL}${page.path}${suffix})${page.description ? `: ${page.description}` : ""}`;
-const others = ["/benchmarks", "/cloud", "/pricing", "/legal"].flatMap(
+const others = ["/benchmarks", "/cloud", "/pricing", "/blog", "/legal"].flatMap(
 	(path) => pages.get(path) ?? [],
 );
 await Bun.write(
@@ -55,11 +66,15 @@ await Bun.write(
 
 > ${home.description}
 
-Install it with \`bun add pulsify-core\` (or npm, pnpm, yarn). Framework bindings ship as pulsify-react, pulsify-vue, pulsify-solid and pulsify-svelte. Source: ${GITHUB_URL}. Every docs page below is Markdown; ${SITE_URL}/llms-full.txt has all of them in one file.
+Install it with \`bun add pulsify-core\` (or npm, pnpm, yarn). Framework bindings ship as pulsify-react, pulsify-vue, pulsify-solid and pulsify-svelte. Source: ${GITHUB_URL}. Every docs page and blog post below is Markdown; ${SITE_URL}/llms-full.txt has all docs in one file.
 
 ## Docs
 
 ${docs.map((page) => link(page, ".md")).join("\n")}
+
+## Blog
+
+${blogPosts.map((page) => link(page, ".md")).join("\n")}
 
 ## Optional
 
@@ -73,7 +88,7 @@ await Bun.write(
 		.join("\n\n"),
 );
 console.log(
-	`seo-files: ${sorted.length} URLs in the sitemap, ${docs.length} docs pages as Markdown`,
+	`seo-files: ${sorted.length} URLs in the sitemap, ${docs.length} docs pages and ${blogPosts.length} blog posts as Markdown`,
 );
 
 // ponytail: regexes over our own prerendered markup, not a general HTML parser;

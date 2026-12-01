@@ -12,6 +12,10 @@
 - Never run Prettier, Biome or another formatter, `bunx prettier` included: they have no configuration here and rewrite whole files.
 - `.prettierignore` is the ignore list that `bun fmt` reads. Keep it; it does not mean Prettier is in use.
 
+## Writing
+
+- Never use em dashes ("—") in blog articles.
+
 ## Releasing
 
 - Packages are published to npm as unscoped `pulsify-*` names.

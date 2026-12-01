@@ -42,7 +42,8 @@ export function Footer() {
 					<small class={styles.copyright}>
 						© {new Date().getFullYear()} Pulsify ·{" "}
 						<a href="/legal/terms">Terms</a> ·{" "}
-						<a href="/legal/privacy">Privacy</a> · <a href="/legal">Legal</a>
+						<a href="/legal/privacy">Privacy</a> · <a href="/blog">Blog</a> ·{" "}
+						<a href="/legal">Legal</a>
 					</small>
 				</Show>
 			</footer>

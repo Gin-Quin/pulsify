@@ -13,6 +13,10 @@ const sections = ["docs", "cloud", "benchmarks", "pricing", "demos"];
 export function Seo(props: {
 	title: string;
 	description?: string;
+	/** Path from the site root (e.g. /images/blog/foo.png) for og:image. */
+	image?: string;
+	/** ISO date (YYYY-MM-DD) for article:published_time. */
+	publishedTime?: string;
 	/** Account and error pages: keep them out of search results. */
 	noindex?: boolean;
 }) {
@@ -20,7 +24,9 @@ export function Seo(props: {
 	const path = () => location.pathname.replace(/\/$/, "") || "/";
 	const url = () => SITE_URL + (path() === "/" ? "/" : path());
 	const image = () =>
-		`${SITE_URL}/og/${sections.find((section) => path().startsWith(`/${section}`)) ?? "home"}.jpg`;
+		props.image
+			? `${SITE_URL}${props.image}`
+			: `${SITE_URL}/og/${sections.find((section) => path().startsWith(`/${section}`)) ?? "home"}.jpg`;
 	return (
 		<>
 			<Title>{props.title}</Title>
@@ -30,6 +36,11 @@ export function Seo(props: {
 						<Meta name="description" content={description()} />
 						<Meta property="og:description" content={description()} />
 					</>
+				)}
+			</Show>
+			<Show when={props.publishedTime}>
+				{(publishedTime) => (
+					<Meta property="article:published_time" content={publishedTime()} />
 				)}
 			</Show>
 			<Show
