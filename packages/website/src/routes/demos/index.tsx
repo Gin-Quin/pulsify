@@ -8,6 +8,12 @@ import styles from "~/components/Cloud.module.css";
 
 const demos: { id: string; icon: IconName; title: string; text: string }[] = [
 	{
+		id: "whiteboard",
+		icon: "pen",
+		title: "Whiteboard",
+		text: "Draw shapes, arrows and text on an endless board, see the others' pointers, zoom, and export it as SVG.",
+	},
+	{
 		id: "docs",
 		icon: "file",
 		title: "Docs",
@@ -18,12 +24,6 @@ const demos: { id: string; icon: IconName; title: string; text: string }[] = [
 		icon: "columns",
 		title: "Board",
 		text: "Four columns of cards to create, rename and drag around. Concurrent moves never duplicate or lose a card.",
-	},
-	{
-		id: "whiteboard",
-		icon: "pen",
-		title: "Whiteboard",
-		text: "Draw shapes, arrows and text on an endless board, see the others' pointers, zoom, and export it as SVG.",
 	},
 	{
 		id: "pong",
@@ -39,7 +39,7 @@ export default function Demos() {
 			<main class={styles.starryTop}>
 				<Seo
 					title="Demos · Pulsify"
-					description="Four collaborative apps on Pulsify Cloud: Docs, a kanban board, a whiteboard and Pong. Open one in two windows and watch them sync."
+					description="Four collaborative apps on Pulsify Cloud: a whiteboard, Docs, a kanban board and Pong. Open one in two windows and watch them sync."
 				/>
 				<section class={`${styles.section} ${styles.plansHead}`}>
 					<h1 class={styles.title}>
