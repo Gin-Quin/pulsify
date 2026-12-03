@@ -1,6 +1,5 @@
 import { CodeBlock } from "~/components/CodeBlock";
 import { Note } from "~/components/DocsLayout";
-import { SequenceDiagram } from "~/components/SequenceDiagram";
 import blog from "~/components/Blog.module.css";
 
 const rootHierarchy = `alice                        root = one actor + one SQLite database
@@ -192,36 +191,6 @@ export default function OneDatabasePerUserScalability() {
 				carry their document ID, so the root multiplexes updates cleanly across
 				a single connection.
 			</p>
-			<SequenceDiagram
-				caption="One multiplexed socket per user and root. The root checks grants and answers version-vector queries directly from its own SQLite store."
-				actors={["Client", "Edge Gateway", "Root actor (SQLite)"]}
-				steps={[
-					{ from: 0, to: 1, label: "WebSocket /v1/roots/alice + JWT" },
-					{ from: 1, to: 1, label: "verify token → subject" },
-					{ from: 1, to: 2, label: "attach socket to root alice" },
-					{ from: 0, to: 2, label: "connect alice (version vector)" },
-					{
-						from: 2,
-						to: 0,
-						label: "role owner + missing patch rows",
-						reply: true,
-					},
-					{ from: 0, to: 2, label: "connect alice/notes/n1" },
-					{
-						from: 2,
-						to: 0,
-						label: "role owner + missing patch rows",
-						reply: true,
-					},
-					{ from: 0, to: 2, label: "update alice/notes/n1" },
-					{
-						from: 2,
-						to: 0,
-						label: "ack + fan-out to subscribed peers",
-						reply: true,
-					},
-				]}
-			/>
 
 			<h2>Your client code stays untouched</h2>
 			<p>
