@@ -23,8 +23,13 @@
 			"default": "./dist/bindings.js"
 		}
 	},
+	"bin": {
+		"pulsify-core": "./bin/pulsify-core.js"
+	},
 	"files": [
 		"dist",
+		"bin",
+		"skills",
 		"README.md"
 	],
 	"scripts": {

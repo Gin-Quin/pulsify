@@ -7,6 +7,9 @@ with `bun run build`; package exports and declarations are in `dist/`. The
 declarations support strict NodeNext consumers. Keep shared JavaScript chunks
 together with the entry files when copying a build.
 
+For AI coding agents, `npx pulsify-core skill` copies the Pulsify skill into
+`.claude/skills` and `.agents/skills` of the current directory.
+
 ## Define, create and observe
 
 ```ts

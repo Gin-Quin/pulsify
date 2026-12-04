@@ -84,6 +84,11 @@ export default function GettingStarted() {
 				a single schema version.
 			</p>
 
+			<Note>
+				Make your agent know about Pulsify with{" "}
+				<code>bun x pulsify-core skill</code>
+			</Note>
+
 			<h2>Install</h2>
 			<CodeBlock title="terminal" code={install} />
 			<p>
