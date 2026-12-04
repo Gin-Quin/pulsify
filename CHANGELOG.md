@@ -2,6 +2,14 @@
 
 All notable changes to Pulsify are documented in this file.
 
+## [19.1.0]
+
+### Agents
+
+- `pulsify-core` ships an agent skill with the basics of Pulsify and links to the docs. `bun x pulsify-core skill` copies it into `.claude/skills` and `.agents/skills`.
+
+Pulsify 19.1 uses the same wire format as Pulsify 19.
+
 ## [19.0.0]
 
 ### Storage
