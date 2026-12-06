@@ -67,7 +67,7 @@ Details: [Getting started](https://pulsify.cloud/docs/getting-started.md), [Sync
 
 ## Frameworks and editors
 
-Bindings make pulses reactive: whatever reads a value re-renders after a local or remote change. React: `useLoadPulse(Def, id)` under `<Suspense>`, `usePulse(pulse)`, `usePulsePresence`.
+Bindings make pulses reactive with fine-grained read tracking across React, Vue, Solid and Svelte: only templates, effects, memos/computed/derived or components whose read fields, array indices, map entries, structures or sub-pulse references changed re-run after a local or remote edit. React: `useLoadPulse(Def, id)` under `<Suspense>`, `usePulse(pulse)`, `usePulsePresence`.
 
 [React](https://pulsify.cloud/docs/frontend/react.md), [Vue](https://pulsify.cloud/docs/frontend/vue.md), [Solid](https://pulsify.cloud/docs/frontend/solid.md), [Svelte](https://pulsify.cloud/docs/frontend/svelte.md), [Rich text editors](https://pulsify.cloud/docs/editors.md) (ProseMirror, Lexical, CodeMirror), [Presence](https://pulsify.cloud/docs/presence.md) (cursors, who is online).
 

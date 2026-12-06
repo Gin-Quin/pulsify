@@ -3,6 +3,7 @@ import { TreeSymbol, type TreeData } from "./treeSchema.js";
 import { containsMap } from "./schema.js";
 import { positionBetween } from "./fractionalPosition.js";
 import { pulsify, type Pulsify } from "../utilities/pulsify.js";
+import { registerTreeNode } from "../pulses/nodeRevisions.js";
 import type { ProxyContext } from "../pulses/ProxyContext.js";
 import type { PulseSnapshot } from "../pulses/Pulse.js";
 import type { InitialValue } from "../pulses/createPulse.js";
@@ -297,6 +298,7 @@ export function createTreeProxy(
 		});
 		cached.set(id, item);
 		owners.set(item, id);
+		registerTreeNode(item, node, id);
 		return item;
 	};
 	return Object.freeze({

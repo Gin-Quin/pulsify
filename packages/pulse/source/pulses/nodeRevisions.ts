@@ -4,6 +4,10 @@ import { ScalarPatch, type CorePatch } from "../core/operations.js";
 const directRevisions = new WeakMap<CoreNode, number>();
 const subtreeRevisions = new WeakMap<CoreNode, number>();
 const proxyNodes = new WeakMap<object, CoreNode>();
+const treeNodes = new WeakMap<
+	object,
+	{ readonly tree: CoreNode; readonly id: string }
+>();
 
 export type TextChange = {
 	readonly rev: number;
@@ -92,6 +96,27 @@ export function textChangesSince(
 /** Associate a collaborative proxy with its underlying model node. */
 export function registerNodeProxy(proxy: object, node: CoreNode): void {
 	proxyNodes.set(proxy, node);
+}
+
+/** Underlying model node of a collaborative proxy, or undefined if unattached. */
+export function proxyNode(proxy: object): CoreNode | undefined {
+	return proxyNodes.get(proxy);
+}
+
+/** Associate a `TreeNode` view handle with its owning tree `CoreNode` and ID. */
+export function registerTreeNode(
+	item: object,
+	tree: CoreNode,
+	id: string,
+): void {
+	treeNodes.set(item, { tree, id });
+}
+
+/** Owning tree `CoreNode` and ID of a `TreeNode` handle, if any. */
+export function treeNodeInfo(
+	item: object,
+): { readonly tree: CoreNode; readonly id: string } | undefined {
+	return treeNodes.get(item);
 }
 
 /** Direct mutation counter for one node (ignores mutations to descendants). */

@@ -121,13 +121,14 @@ export default function Solid() {
 		<>
 			<Seo
 				title="Solid · Pulsify Docs"
-				description="pulsify-solid makes pulses reactive in Solid, as createMutable does for a plain object: what reads them re-renders after any change."
+				description="pulsify-solid gives pulses fine-grained reactivity in Solid, as createMutable does for a plain object: effects and JSX re-run only when what they read changes."
 			/>
 			<h1>Solid</h1>
 			<p>
-				<code>pulsify-solid</code> makes pulses reactive, as{" "}
-				<code>createMutable</code> does for a plain object: what reads them
-				re-renders after a local or remote change.
+				<code>pulsify-solid</code> gives pulses fine-grained reactivity, as{" "}
+				<code>createMutable</code> does for a plain object: JSX, memos and
+				effects re-run only when a field, array index, map entry, structure or
+				sub-pulse reference they read changes, after a local or remote edit.
 			</p>
 			<CodeBlock title="terminal" code={install} />
 
@@ -163,7 +164,24 @@ export default function Solid() {
 			<CodeBlock title="example.ts" code={wrap} />
 			<p>
 				It can be called anywhere, as often as needed: the view is created once
-				per pulse, and its nested objects, arrays and sub-pulses are views too.
+				per pulse, and its nested objects, arrays, maps, counters, texts, trees,
+				tree nodes and sub-pulses are views too. Subscriptions attach lazily
+				while effects or memos read the view and detach when those owners
+				dispose.
+			</p>
+			<p>
+				Tracking is per property, array index/length, map key, key presence (
+				<code>in</code>, <code>Object.hasOwn</code>, <code>map.has</code>), key
+				set (<code>Object.keys</code>, <code>map.size</code>,{" "}
+				<code>map.keys</code>) and individual sub-pulse handle (
+				<code>handle.pulse</code>). Multi-field edits from one commit or remote
+				batch are coalesced with Solid&apos;s <code>batch</code>. Intentional
+				boundaries: <code>PlainText</code> and <code>RichText</code> track per
+				text field (use editor bindings for incremental updates),{" "}
+				<code>Counter</code> tracks per counter, <code>Tree</code> structure
+				methods track per tree while <code>node.data</code> fields track
+				individually, and <code>restorePulse</code> invalidates all active
+				readers of that pulse.
 			</p>
 
 			<h2>Presence</h2>

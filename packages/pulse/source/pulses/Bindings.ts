@@ -1,5 +1,13 @@
 import type { IsSameType } from "../utilities/IsSameType.js";
 
+export const MaterializedSymbol: unique symbol = Symbol("Materialized");
+
+export type MaterializedInfo = {
+	readonly target: object;
+	readonly bindings: Record<PropertyKey, Binding<any, unknown> | undefined>;
+	readonly hidden: ReadonlySet<PropertyKey>;
+};
+
 export type Binding<Data, Value> = {
 	/** Stored field consumed by a direct alias. */
 	readonly sourceKey?: keyof Data;
@@ -42,8 +50,17 @@ export function bind<Data extends object, Model extends object>(
 		)
 			hidden.add(binding.sourceKey);
 	}
+	const info: MaterializedInfo = {
+		target: data,
+		bindings: bindings as Record<
+			PropertyKey,
+			Binding<any, unknown> | undefined
+		>,
+		hidden,
+	};
 	return new Proxy(data, {
 		get(target, prop, receiver) {
+			if (prop === MaterializedSymbol) return info;
 			if (prop === "then") return undefined;
 			if (Object.hasOwn(bindings, prop)) {
 				const binding = bindings[prop as keyof typeof bindings];
@@ -74,8 +91,12 @@ export function bind<Data extends object, Model extends object>(
 		},
 		has(target, prop) {
 			if (Object.hasOwn(bindings, prop)) {
-				const source = bindings[prop as keyof typeof bindings]?.sourceKey;
-				return source === undefined || Reflect.has(target, source);
+				const binding = bindings[prop as keyof typeof bindings];
+				if (binding)
+					return (
+						binding.sourceKey === undefined ||
+						Reflect.has(target, binding.sourceKey)
+					);
 			}
 			return !hidden.has(prop) && Reflect.has(target, prop);
 		},
@@ -83,20 +104,33 @@ export function bind<Data extends object, Model extends object>(
 			return [
 				...new Set([
 					...Reflect.ownKeys(target).filter((key) => !hidden.has(key)),
-					...Reflect.ownKeys(bindings),
+					...Reflect.ownKeys(bindings).filter((key) => {
+						const binding = bindings[key as keyof typeof bindings];
+						return (
+							binding !== undefined &&
+							(binding.sourceKey === undefined ||
+								Reflect.has(target, binding.sourceKey))
+						);
+					}),
 				]),
 			];
 		},
 		getOwnPropertyDescriptor(target, prop) {
 			if (Object.hasOwn(bindings, prop)) {
 				const binding = bindings[prop as keyof typeof bindings];
-				if (binding)
+				if (binding) {
+					if (
+						binding.sourceKey !== undefined &&
+						!Reflect.has(target, binding.sourceKey)
+					)
+						return undefined;
 					return {
 						configurable: true,
 						enumerable: true,
 						writable: true,
 						value: binding.get(target),
 					};
+				}
 			}
 			return hidden.has(prop)
 				? undefined

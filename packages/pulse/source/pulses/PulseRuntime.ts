@@ -49,6 +49,12 @@ import {
 } from "./subPulses.js";
 import { bumpNodeRevision, bumpPatchRevisions } from "./nodeRevisions.js";
 import {
+	emptyNodeChanges,
+	PulseChangeRecorder,
+	recordFieldSet,
+	type PulseChangeBatch,
+} from "./pulseChanges.js";
+import {
 	invalidateCachedRef,
 	invalidatePatchRefs,
 } from "../utilities/pulsify.js";
@@ -181,7 +187,54 @@ export function createRuntime(
 			}
 		}
 	};
-	const notify = () => {
+	const notifyChangeListeners = (batch: PulseChangeBatch) => {
+		if (!meta.changeListeners.size) return;
+		const listeners = [...meta.changeListeners];
+		for (const listener of listeners) {
+			try {
+				listener(batch);
+			} catch (error) {
+				meta.report(asPulseError(error));
+			}
+		}
+	};
+	let changeDepth = 0;
+	let activeRecorder: PulseChangeRecorder | undefined;
+	const beginChanges = () => {
+		if (changeDepth++ === 0 && meta.changeListeners.size) {
+			activeRecorder = new PulseChangeRecorder();
+			model.changeRecorder = activeRecorder;
+		}
+	};
+	const abortChanges = () => {
+		if (--changeDepth === 0) {
+			activeRecorder = undefined;
+			model.changeRecorder = undefined;
+		}
+	};
+	const finishChanges = (): PulseChangeBatch | undefined => {
+		if (--changeDepth === 0) {
+			const recorder = activeRecorder;
+			activeRecorder = undefined;
+			model.changeRecorder = undefined;
+			return recorder?.dirty ? recorder.batch : undefined;
+		}
+		return undefined;
+	};
+	const notifyRef = (refId: string) => {
+		if (activeRecorder) {
+			activeRecorder.recordRef(refId);
+			return;
+		}
+		if (meta.changeListeners.size)
+			notifyChangeListeners({
+				reset: false,
+				nodes: emptyNodeChanges,
+				refs: new Set([refId]),
+			});
+		notifyListeners();
+	};
+	const notify = (batch?: PulseChangeBatch) => {
 		if (
 			meta.loaded &&
 			meta.connections.length &&
@@ -191,13 +244,16 @@ export function createRuntime(
 			)
 		)
 			meta.status = "ready";
-		notifyListeners();
-		const rowListeners = [...meta.rowListeners];
-		for (const listener of rowListeners) {
-			try {
-				listener();
-			} catch (error) {
-				meta.report(asPulseError(error));
+		if (batch) notifyChangeListeners(batch);
+		if (meta.listeners.size) notifyListeners();
+		if (meta.rowListeners.size) {
+			const rowListeners = [...meta.rowListeners];
+			for (const listener of rowListeners) {
+				try {
+					listener();
+				} catch (error) {
+					meta.report(asPulseError(error));
+				}
 			}
 		}
 	};
@@ -265,14 +321,33 @@ export function createRuntime(
 		);
 		const wasLoaded = meta.loaded;
 		let applied: CorePatch[];
+		let batch: PulseChangeBatch | undefined;
 		if (!log.pendingCount) {
 			log.appendLocalPatch(patch, serialize);
-			model.apply(patch, hint);
-			applied = [patch];
-		} else {
+			beginChanges();
 			try {
-				let patches: CorePatch[] = [patch];
-				const ready = log.appendLocalPatch(patch, serialize, (all) => {
+				model.apply(patch, hint);
+				applied = [patch];
+				for (const item of applied) bumpPatchRevisions(model, item);
+				markLoaded();
+				if (meta.subPulses) {
+					let resync = !wasLoaded && meta.loaded;
+					for (const item of applied) {
+						invalidatePatchRefs(model, item);
+						if (!resync && patchTouchesSub(model, item)) resync = true;
+					}
+					if (resync) meta.subPulses.sync(false);
+				}
+				batch = finishChanges();
+			} catch (error) {
+				abortChanges();
+				throw error;
+			}
+		} else {
+			let patches: CorePatch[] = [patch];
+			let ready: PulsePatchRow[];
+			try {
+				ready = log.appendLocalPatch(patch, serialize, (all) => {
 					const rows = alive(all);
 					if (rows.length > 1) {
 						patches = rows.map((row) =>
@@ -288,27 +363,36 @@ export function createRuntime(
 						);
 					}
 				});
-				for (const item of patches)
-					model.apply(item, item === patch ? hint : undefined);
-				applied = patches;
-				if (ready.length > 1) migrate();
 			} catch (error) {
 				refused();
 				warnMigrationDrift(meta, error);
 				throw error;
 			}
-		}
-		for (const item of applied) bumpPatchRevisions(model, item);
-		markLoaded();
-		if (meta.subPulses) {
-			let resync = !wasLoaded && meta.loaded;
-			for (const item of applied) {
-				invalidatePatchRefs(model, item);
-				if (!resync && patchTouchesSub(model, item)) resync = true;
+			beginChanges();
+			try {
+				for (const item of patches)
+					model.apply(item, item === patch ? hint : undefined);
+				applied = patches;
+				for (const item of applied) bumpPatchRevisions(model, item);
+				markLoaded();
+				if (ready.length > 1) migrate();
+				if (meta.subPulses) {
+					let resync = !wasLoaded && meta.loaded;
+					for (const item of applied) {
+						invalidatePatchRefs(model, item);
+						if (!resync && patchTouchesSub(model, item)) resync = true;
+					}
+					if (resync) meta.subPulses.sync(false);
+				}
+				batch = finishChanges();
+			} catch (error) {
+				abortChanges();
+				refused();
+				warnMigrationDrift(meta, error);
+				throw error;
 			}
-			if (resync) meta.subPulses.sync(false);
 		}
-		if (meta.listeners.size || meta.rowListeners.size) notify();
+		if (batch || meta.listeners.size || meta.rowListeners.size) notify(batch);
 	};
 	model.commitScalar = (node, key, field, value, last) => {
 		if (meta.deleted)
@@ -343,22 +427,47 @@ export function createRuntime(
 			last,
 		);
 		log.appendLocalPatch(patch, serialize);
-		model.lamport = time;
-		model.nextClock = clock + 1;
-		node.stamps.set(key, [time, sid, clock]);
-		node.removeChild(key);
-		if (node.layout?.counter)
-			model.addToCounter(node, (value as number) - (node.data[key] ?? 0));
-		node.data[key] = value;
-		bumpNodeRevision(node);
-		const wasLoaded = meta.loaded;
-		markLoaded();
-		if (meta.subPulses) {
-			invalidateCachedRef(node, key, value);
-			if ((!wasLoaded && meta.loaded) || containsSub(fieldLayoutOf(node, key)))
-				meta.subPulses.sync(false);
+		beginChanges();
+		let batch: PulseChangeBatch | undefined;
+		try {
+			const hadKey = activeRecorder ? Object.hasOwn(node.data, key) : false;
+			const prevValue = activeRecorder ? node.data[key] : undefined;
+			const prevChild = activeRecorder ? node.child(key) : undefined;
+			model.lamport = time;
+			model.nextClock = clock + 1;
+			node.stamps.set(key, [time, sid, clock]);
+			node.removeChild(key);
+			if (node.layout?.counter)
+				model.addToCounter(node, (value as number) - (node.data[key] ?? 0));
+			node.data[key] = value;
+			if (activeRecorder)
+				recordFieldSet(
+					activeRecorder,
+					node,
+					key,
+					hadKey,
+					prevValue,
+					prevChild,
+					value,
+					undefined,
+				);
+			bumpNodeRevision(node);
+			const wasLoaded = meta.loaded;
+			markLoaded();
+			if (meta.subPulses) {
+				invalidateCachedRef(node, key, value);
+				if (
+					(!wasLoaded && meta.loaded) ||
+					containsSub(fieldLayoutOf(node, key))
+				)
+					meta.subPulses.sync(false);
+			}
+			batch = finishChanges();
+		} catch (error) {
+			abortChanges();
+			throw error;
 		}
-		if (meta.listeners.size || meta.rowListeners.size) notify();
+		if (batch || meta.listeners.size || meta.rowListeners.size) notify(batch);
 	};
 	let migrating = false;
 	const migrate = (): boolean => {
@@ -630,6 +739,7 @@ export function createRuntime(
 		connecting: undefined,
 		cancelConnection: undefined,
 		listeners: new Set(),
+		changeListeners: new Set(),
 		rowListeners: new Set(),
 		presence: undefined,
 		mutate: (ops) => model.commit(ops),
@@ -704,27 +814,35 @@ export function createRuntime(
 					});
 					if (result.changed) {
 						const wasLoaded = meta.loaded;
-						model.apply(patch);
-						bumpPatchRevisions(model, patch);
-						for (const item of pending) {
-							model.apply(item);
-							bumpPatchRevisions(model, item);
-						}
-						markLoaded();
-						const migrated = migrate();
-						if (meta.subPulses) {
-							invalidatePatchRefs(model, patch);
-							let resync =
-								(!wasLoaded && meta.loaded) ||
-								migrated ||
-								patchTouchesSub(model, patch);
+						beginChanges();
+						let batch: PulseChangeBatch | undefined;
+						try {
+							model.apply(patch);
+							bumpPatchRevisions(model, patch);
 							for (const item of pending) {
-								invalidatePatchRefs(model, item);
-								if (!resync && patchTouchesSub(model, item)) resync = true;
+								model.apply(item);
+								bumpPatchRevisions(model, item);
 							}
-							if (resync) meta.subPulses.sync(true);
+							markLoaded();
+							const migrated = migrate();
+							if (meta.subPulses) {
+								invalidatePatchRefs(model, patch);
+								let resync =
+									(!wasLoaded && meta.loaded) ||
+									migrated ||
+									patchTouchesSub(model, patch);
+								for (const item of pending) {
+									invalidatePatchRefs(model, item);
+									if (!resync && patchTouchesSub(model, item)) resync = true;
+								}
+								if (resync) meta.subPulses.sync(true);
+							}
+							batch = finishChanges();
+						} catch (error) {
+							abortChanges();
+							throw error;
 						}
-						notify();
+						notify(batch);
 					}
 					return;
 				}
@@ -754,15 +872,26 @@ export function createRuntime(
 							run.field,
 							values![run.count - 1]!,
 						);
-						model.apply(patch);
-						bumpPatchRevisions(model, patch);
-						markLoaded();
-						if (meta.subPulses) {
-							invalidatePatchRefs(model, patch);
-							if ((!wasLoaded && meta.loaded) || patchTouchesSub(model, patch))
-								meta.subPulses.sync(true);
+						beginChanges();
+						let batch: PulseChangeBatch | undefined;
+						try {
+							model.apply(patch);
+							bumpPatchRevisions(model, patch);
+							markLoaded();
+							if (meta.subPulses) {
+								invalidatePatchRefs(model, patch);
+								if (
+									(!wasLoaded && meta.loaded) ||
+									patchTouchesSub(model, patch)
+								)
+									meta.subPulses.sync(true);
+							}
+							batch = finishChanges();
+						} catch (error) {
+							abortChanges();
+							throw error;
 						}
-						notify();
+						notify(batch);
 						return;
 					}
 					// A retransmitted lone write is already applied.
@@ -781,20 +910,28 @@ export function createRuntime(
 					});
 					if (alive(ready).length) {
 						const wasLoaded = meta.loaded;
-						model.apply(patch);
-						bumpPatchRevisions(model, patch);
-						markLoaded();
-						const migrated = migrate();
-						if (meta.subPulses) {
-							invalidatePatchRefs(model, patch);
-							if (
-								(!wasLoaded && meta.loaded) ||
-								migrated ||
-								patchTouchesSub(model, patch)
-							)
-								meta.subPulses.sync(true);
+						beginChanges();
+						let batch: PulseChangeBatch | undefined;
+						try {
+							model.apply(patch);
+							bumpPatchRevisions(model, patch);
+							markLoaded();
+							const migrated = migrate();
+							if (meta.subPulses) {
+								invalidatePatchRefs(model, patch);
+								if (
+									(!wasLoaded && meta.loaded) ||
+									migrated ||
+									patchTouchesSub(model, patch)
+								)
+									meta.subPulses.sync(true);
+							}
+							batch = finishChanges();
+						} catch (error) {
+							abortChanges();
+							throw error;
 						}
-						notify();
+						notify(batch);
 					}
 					return;
 				}
@@ -817,22 +954,30 @@ export function createRuntime(
 					);
 				});
 				const wasLoaded = meta.loaded;
-				for (const patch of patches) {
-					model.apply(patch);
-					bumpPatchRevisions(model, patch);
-				}
 				if (ready.length) {
-					markLoaded();
-					const migrated = migrate();
-					if (meta.subPulses) {
-						let resync = (!wasLoaded && meta.loaded) || migrated;
+					beginChanges();
+					let batch: PulseChangeBatch | undefined;
+					try {
 						for (const patch of patches) {
-							invalidatePatchRefs(model, patch);
-							if (!resync && patchTouchesSub(model, patch)) resync = true;
+							model.apply(patch);
+							bumpPatchRevisions(model, patch);
 						}
-						if (resync) meta.subPulses.sync(true);
+						markLoaded();
+						const migrated = migrate();
+						if (meta.subPulses) {
+							let resync = (!wasLoaded && meta.loaded) || migrated;
+							for (const patch of patches) {
+								invalidatePatchRefs(model, patch);
+								if (!resync && patchTouchesSub(model, patch)) resync = true;
+							}
+							if (resync) meta.subPulses.sync(true);
+						}
+						batch = finishChanges();
+					} catch (error) {
+						abortChanges();
+						throw error;
 					}
-					notify();
+					notify(batch);
 				}
 			} catch (error) {
 				refused();
@@ -862,7 +1007,9 @@ export function createRuntime(
 		(connector) => new Connection(pulse, connector),
 	);
 	if (hasSubLayout(definition.compiledSchema))
-		meta.subPulses = createSubPulseTracker(meta, notifyListeners);
+		meta.subPulses = createSubPulseTracker(meta, notifyRef, (refId) =>
+			activeRecorder?.recordRef(refId),
+		);
 	if (data) {
 		model.validateRoot(data, model.schemaId);
 		const prepared = model.prepareRootInput(data);

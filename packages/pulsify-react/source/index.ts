@@ -12,6 +12,7 @@ import {
 	type Pulse,
 } from "pulsify-core";
 import {
+	CounterSymbol,
 	defaultPulseOptions,
 	nodeRevision,
 	RichTextSymbol,
@@ -29,10 +30,129 @@ import {
 const Raw = Symbol("Raw");
 const RefRead = Symbol("RefRead");
 
+type AnyTrack = Track | MapTrack;
+
+function recordLeaf(value: unknown): unknown {
+	return value &&
+		typeof value === "object" &&
+		(value as { [PulseRefSymbol]?: unknown })[PulseRefSymbol] === true
+		? {
+				[RefRead]: true,
+				id: (value as { id: string }).id,
+				pulse: (value as { pulse: unknown }).pulse,
+			}
+		: value;
+}
+
+function createTrack(value: object, previous: AnyTrack | undefined): AnyTrack {
+	return value instanceof Map
+		? new MapTrack(value, previous instanceof MapTrack ? previous : undefined)
+		: new Track(value, previous instanceof Track ? previous : undefined);
+}
+
+function isTrack(value: unknown): value is AnyTrack {
+	return value instanceof Track || value instanceof MapTrack;
+}
+
 /**
- * What one component read below one pulse object, array, rich text or tree.
- * The proxy keeps its identity, so memoized children skip, until a value read
- * below it changes. It wraps an empty shell rather than the live value, so
+ * What one component read from a collaborative `Map` (`PulseMap`). Keeps its
+ * proxy identity while nothing read from it changes, so `memo` children skip.
+ */
+class MapTrack {
+	readonly target: Map<unknown, unknown>;
+	readonly proxy: Map<unknown, unknown>;
+	readonly gets = new Map<unknown, unknown>();
+	hasReads: Map<unknown, boolean> | undefined;
+	sizeRead: number | undefined;
+	keysRead: unknown[] | undefined;
+	stale = false;
+	private previous: MapTrack | undefined;
+	constructor(target: Map<unknown, unknown>, previous: MapTrack | undefined) {
+		this.target = target;
+		this.previous = previous;
+		if (previous) previous.previous = undefined;
+		const self = this;
+		const entries = function* (): MapIterator<[unknown, unknown]> {
+			for (const k of self.readKeys()) yield [k, self.readKey(k)];
+		};
+		const values = function* (): MapIterator<unknown> {
+			for (const k of self.readKeys()) yield self.readKey(k);
+		};
+		const methods: Record<PropertyKey, unknown> = {
+			has: (key: unknown) => {
+				const result = target.has(key);
+				self.hasReads ??= new Map();
+				if (!self.hasReads.has(key)) self.hasReads.set(key, result);
+				return result;
+			},
+			get: (key: unknown) => self.readKey(key),
+			set: (key: unknown, value: unknown) => {
+				target.set(key, unwrap(value));
+				return self.proxy;
+			},
+			delete: (key: unknown) => target.delete(key),
+			clear: () => target.clear(),
+			keys: () => self.readKeys().values(),
+			entries,
+			values,
+			[Symbol.iterator]: entries,
+			forEach: (
+				callback: (
+					value: unknown,
+					key: unknown,
+					map: Map<unknown, unknown>,
+				) => void,
+				thisArg?: unknown,
+			) => {
+				for (const k of self.readKeys())
+					callback.call(thisArg, self.readKey(k), k, self.proxy);
+			},
+			toJSON: () => self.readKeys().map((k) => [k, self.readKey(k)]),
+		};
+		this.proxy = new Proxy(new Map(), {
+			get(_shell, key) {
+				if (key === Raw) return target;
+				if (key === "size") {
+					const size = target.size;
+					self.sizeRead ??= size;
+					return size;
+				}
+				if (Object.hasOwn(methods, key)) return methods[key];
+				const result: unknown = Reflect.get(target, key, target);
+				return typeof result === "function" ? result.bind(target) : result;
+			},
+		});
+	}
+	private readKeys(): unknown[] {
+		const keys = [...this.target.keys()];
+		this.keysRead ??= keys;
+		return keys;
+	}
+	private readKey(key: unknown): unknown {
+		const value: unknown = this.target.get(key);
+		const read = this.gets.get(key);
+		if (!trackable(value)) {
+			if (!this.gets.has(key)) this.gets.set(key, recordLeaf(value));
+			return value;
+		}
+		if (isTrack(read) && read.target === value) return read.proxy;
+		if (this.gets.has(key)) return createTrack(value, undefined).proxy;
+		const old = this.previous?.gets.get(key);
+		const child =
+			isTrack(old) && old.target === value
+				? old.stale
+					? createTrack(value, old)
+					: old
+				: createTrack(value, undefined);
+		this.gets.set(key, child);
+		return child.proxy;
+	}
+}
+
+/**
+ * What one component read below one pulse object, array, counter, rich text or
+ * tree. The proxy keeps its identity, so memoized children skip, until a value
+ * read below it changes. It wraps an empty shell rather than the live value, so
  * frozen values never constrain what the traps return.
  */
 class Track implements ProxyHandler<object> {
@@ -43,12 +163,12 @@ class Track implements ProxyHandler<object> {
 	present: Map<string, boolean> | undefined;
 	own: Map<string, boolean> | undefined;
 	keys: string | undefined;
-	/** Rich text and tree revision, compared in O(1). */
+	/** Counter, rich text and tree revision, compared in O(1). */
 	readonly rev: number | undefined;
 	stale = false;
 	/** The previous generation, whose unchanged children are reused lazily. */
 	private previous: Track | undefined;
-	private byTarget: Map<object, Track> | undefined;
+	private byTarget: Map<object, AnyTrack> | undefined;
 	constructor(target: object, previous: Track | undefined) {
 		this.target = target;
 		this.rev = revision(target);
@@ -69,43 +189,31 @@ class Track implements ProxyHandler<object> {
 		const read = this.reads.get(key);
 		if (!trackable(value)) {
 			// The first read stays the baseline, so a change mid-render is seen.
-			if (!this.reads.has(key))
-				this.reads.set(
-					key,
-					value &&
-						typeof value === "object" &&
-						(value as { [PulseRefSymbol]?: unknown })[PulseRefSymbol] === true
-						? {
-								[RefRead]: true,
-								id: (value as { id: string }).id,
-								pulse: (value as { pulse: unknown }).pulse,
-							}
-						: value,
-				);
+			if (!this.reads.has(key)) this.reads.set(key, recordLeaf(value));
 			return value;
 		}
-		if (read instanceof Track && read.target === value) return read.proxy;
-		if (this.reads.has(key)) return new Track(value, undefined).proxy;
+		if (isTrack(read) && read.target === value) return read.proxy;
+		if (this.reads.has(key)) return createTrack(value, undefined).proxy;
 		const child = this.child(key, value);
 		this.reads.set(key, child);
 		return child.proxy;
 	}
-	private child(key: string, value: object): Track {
+	private child(key: string, value: object): AnyTrack {
 		const old = this.previous?.reads.get(key);
-		if (old instanceof Track && old.target === value)
-			return old.stale ? new Track(value, old) : old;
+		if (isTrack(old) && old.target === value)
+			return old.stale ? createTrack(value, old) : old;
 		// A moved array element keeps its Track if nothing it read changed.
 		if (this.previous && Array.isArray(this.target)) {
 			const moved = this.previous.tracks().get(value);
-			if (moved) return changed(moved) ? new Track(value, moved) : moved;
+			if (moved) return changed(moved) ? createTrack(value, moved) : moved;
 		}
-		return new Track(value, undefined);
+		return createTrack(value, undefined);
 	}
-	private tracks(): Map<object, Track> {
+	private tracks(): Map<object, AnyTrack> {
 		if (!this.byTarget) {
 			this.byTarget = new Map();
 			for (const read of this.reads.values())
-				if (read instanceof Track) this.byTarget.set(read.target, read);
+				if (isTrack(read)) this.byTarget.set(read.target, read);
 		}
 		return this.byTarget;
 	}
@@ -162,13 +270,15 @@ function trackable(value: unknown): value is object {
 		value !== null &&
 		(Array.isArray(value) ||
 			Reflect.get(value, Symbol.toStringTag) === "PulseObject" ||
+			Reflect.get(value, CounterSymbol) === true ||
 			Reflect.get(value, RichTextSymbol) === true ||
-			Reflect.get(value, TreeSymbol) === true)
+			Reflect.get(value, TreeSymbol) === true ||
+			(value instanceof Map && nodeRevision(value) !== undefined))
 	);
 }
 
 function revision(value: any): number | undefined {
-	if (value[RichTextSymbol] || value[TreeSymbol])
+	if (value[RichTextSymbol] || value[TreeSymbol] || value[CounterSymbol])
 		return nodeRevision(value) ?? 0;
 	return undefined;
 }
@@ -184,7 +294,30 @@ function unwrap(value: unknown): unknown {
  * Never stops at the first change: a Track left fresh is reused as is.
  */
 // ponytail: O(reads) per change; walk only changed CoreNodes if large trees need it.
-function changed(track: Track): boolean {
+function changed(track: AnyTrack): boolean {
+	if (track instanceof MapTrack) {
+		const target = track.target;
+		let dirty = track.sizeRead !== undefined && target.size !== track.sizeRead;
+		if (track.keysRead !== undefined) {
+			const current = [...target.keys()];
+			if (
+				current.length !== track.keysRead.length ||
+				current.some((k, i) => !Object.is(k, track.keysRead![i]))
+			)
+				dirty = true;
+		}
+		if (track.hasReads)
+			for (const [key, result] of track.hasReads)
+				if (target.has(key) !== result) dirty = true;
+		for (const [key, read] of track.gets) {
+			const value: unknown = target.get(key);
+			if (isTrack(read)) {
+				if (read.target !== value || changed(read)) dirty = true;
+			} else if (!same(read, value)) dirty = true;
+		}
+		if (dirty) track.stale = true;
+		return dirty;
+	}
 	const target = track.target;
 	let dirty =
 		track.rev !== undefined
@@ -194,7 +327,7 @@ function changed(track: Track): boolean {
 	for (const [key, read] of track.reads) {
 		const value: unknown = Reflect.get(target, key);
 		// A Track found elsewhere, after a move, is checked when it is reused.
-		if (read instanceof Track) {
+		if (isTrack(read)) {
 			if (read.target !== value || changed(read)) dirty = true;
 		} else if (!same(read, value)) dirty = true;
 	}

@@ -1,7 +1,6 @@
 import {
 	joinPresence,
 	loadPulse,
-	subscribePulse,
 	type AnyPulseDefinition,
 	type LoadPulseOptions,
 	type ModelFromDefinition,
@@ -11,8 +10,11 @@ import {
 } from "pulsify-core";
 import { createPulseViews } from "pulsify-core/bindings";
 import {
+	$TRACK,
+	batch,
 	createResource,
 	createSignal,
+	getListener,
 	getOwner,
 	onCleanup,
 	type Accessor,
@@ -22,18 +24,42 @@ import {
 import { isServer } from "solid-js/web";
 
 /**
- * A view of the live pulse whose reads Solid tracks, as `createMutable` does
- * for a plain object: JSX, memos and effects that read it re-run after a
- * local or remote change. Writes go through to the pulse.
+ * A view of the live pulse whose reads Solid tracks with fine-grained
+ * dependencies, as `createMutable` does for a plain object: JSX, memos and
+ * effects re-run only when a value, key, structure or sub-pulse reference they
+ * read changes, after a local or remote edit. Writes go through to the pulse.
  *
  * Callable anywhere, with one view per pulse, which follows the pulse until
- * `destroyPulse`.
+ * `destroyPulse`. Subscriptions attach lazily while effects read the view and
+ * detach when those effects dispose.
  */
 export const createMutablePulse: <P extends Pulse<any>>(pulse: P) => P =
-	createPulseViews((pulse) => {
-		const [track, changed] = createSignal(undefined, { equals: false });
-		subscribePulse(pulse, () => changed());
-		return track;
+	createPulseViews({
+		batch,
+		trackSymbol: $TRACK,
+		isTracking: () => getListener() !== null,
+		createSlot(subscribe) {
+			const [track, changed] = createSignal(undefined, { equals: false });
+			const listeners = new Set<object>();
+			let stop: (() => void) | undefined;
+			return () => {
+				const listener = getListener();
+				if (!listener) return;
+				if (!listeners.has(listener)) {
+					listeners.add(listener);
+					if (listeners.size === 1) stop = subscribe(() => changed());
+					onCleanup(() => {
+						listeners.delete(listener);
+						if (listeners.size === 0 && stop) {
+							const cleanup = stop;
+							stop = undefined;
+							cleanup();
+						}
+					});
+				}
+				track();
+			};
+		},
 	});
 
 /**

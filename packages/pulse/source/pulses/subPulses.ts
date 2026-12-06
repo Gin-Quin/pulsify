@@ -215,7 +215,8 @@ export function registerSubPulseLoader(next: SubPulseLoader): void {
  */
 export function createSubPulseTracker(
 	meta: PulseMeta,
-	notifyListeners: () => void,
+	onRefChange: (id: string) => void,
+	onRefSync?: (id: string) => void,
 ): SubPulseTracker {
 	const scopeStops = new Map<string, () => void>();
 	const pushedStops: (() => void)[] = [];
@@ -334,7 +335,9 @@ export function createSubPulseTracker(
 			scopeStops.set(
 				id,
 				subscribeScope(meta.options.scope, id, () => {
-					if (!disposed && !syncing && !meta.destroyed) notifyListeners();
+					if (disposed || meta.destroyed) return;
+					if (syncing) onRefSync?.(id);
+					else onRefChange(id);
 				}),
 			);
 		}
@@ -370,7 +373,8 @@ export function createSubPulseTracker(
 							continue;
 						}
 						tried.add(id);
-						if (!hydrateFromPushed(id, definition)) loadAsync(id, definition);
+						if (hydrateFromPushed(id, definition)) onRefSync?.(id);
+						else loadAsync(id, definition);
 					}
 				}
 				updateScopeWatchers(refs);

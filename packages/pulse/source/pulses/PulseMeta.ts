@@ -8,6 +8,7 @@ import type { SynchronizationStatus } from "../connection/SynchronizationStatus.
 import type { PatchLog } from "../protocol/PatchLog.js";
 import type { PresenceHub } from "../presence/presence.js";
 import type { Pulse } from "./Pulse.js";
+import type { PulseChangeListener } from "./pulseChanges.js";
 import type { AnyPulseDefinition } from "./PulseDefinition.js";
 import type { PulseOptions } from "./PulseOptions.js";
 import type { SubPulseTracker } from "./subPulses.js";
@@ -31,6 +32,7 @@ export type PulseMeta = {
 	connecting: ConnectPulseResolvers<Pulse<any>> | undefined;
 	cancelConnection: ((error: Error) => void) | undefined;
 	listeners: Set<() => void>;
+	changeListeners: Set<PulseChangeListener>;
 	rowListeners: Set<() => void>;
 	/** The presence channels of this pulse, once `joinPresence` was called. */
 	presence: PresenceHub | undefined;

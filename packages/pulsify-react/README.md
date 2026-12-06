@@ -41,13 +41,15 @@ never wait for, or fail with, each other's load. Then it works as `usePulse`.
 component reads. Local and remote changes re-render it only when one of those
 values changed. Writes go straight to the pulse.
 
-- Objects, arrays, rich text and trees keep their identity while nothing read
-  below them changes, including after an array move, so `memo` children skip.
-  A child reading a value it received records the read for the component that
-  called `usePulse`.
-- Rich text and trees are compared as a whole: their readers re-render when
-  their content changes. Bind editors with `pulsify-prosemirror` or
-  `pulsify-lexical`.
+- Objects, arrays, maps, counters, rich/plain text and trees keep their
+  identity while nothing read below them changes, including after an array
+  move, so `memo` children skip. A child reading a value it received records
+  the read for the component that called `usePulse`.
+- Counters, plain/rich text and trees are compared by node revision in O(1):
+  their readers re-render when their content changes. Maps track per key
+  (`get`, `has`), `size`, and key iteration (`keys`, `entries`, `values`,
+  `forEach`). Bind editors with `pulsify-prosemirror`, `pulsify-lexical` or
+  `pulsify-codemirror`.
 - The pulse itself is renewed on every render, so a `memo` child given the
   whole pulse renders with its parent. Pass it the part it shows, or let it
   call `usePulse` on what it received.

@@ -2,6 +2,17 @@
 
 All notable changes to Pulsify are documented in this file.
 
+## [20.0.0]
+
+### Reactivity
+
+- Added granular change notification in `pulsify-core` (`subscribePulseChanges` in `pulsify-core/bindings`) reporting exact changed nodes, property keys, key presence/structure transitions, array index ranges, counters, plain/rich text, trees, root resets and per-ID sub-pulse reference transitions without scanning all reads on unrelated edits. `subscribePulse` remains fully compatible.
+- Upgraded `createPulseViews`, `pulsify-solid` (`createMutablePulse`), `pulsify-vue` (`reactivePulse`), and `pulsify-svelte` (`SveltePulse`) to true fine-grained read tracking across objects, records, materialized bindings, arrays (including moves and Solid `<For>` via `$TRACK`), maps, counters, plain/rich text, trees/tree nodes and sub-pulse references. Unrelated field changes no longer re-run effects, templates, memos/computed/derived or watchers.
+- Added `Counter` and fine-grained `Map` tracking support to `pulsify-react` (`usePulse`), preserving `memo` child identity.
+- Solid and Svelte pulse views attach and detach core subscriptions lazily as effects mount, drop conditional dependencies, or dispose.
+
+Pulsify 20 uses the same wire format as Pulsify 19.
+
 ## [19.1.0]
 
 ### Agents

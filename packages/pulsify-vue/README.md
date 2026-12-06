@@ -22,25 +22,37 @@ const note = await loadReactivePulse(Note, props.id);
 </template>
 ```
 
-`reactivePulse(pulse)` returns a view of the live pulse whose reads Vue tracks,
-as `reactive` does for a plain object. Templates, `computed` and watchers that
-read it re-run after a local or remote change. Writes go straight to the pulse.
+`reactivePulse(pulse)` returns a view of the live pulse whose reads Vue tracks
+with fine-grained dependencies, as `reactive` does for a plain object.
+Templates, `computed` and watchers re-run only when a value, key, structure or
+sub-pulse reference they read changes, after a local or remote edit. Writes go
+straight to the pulse.
 
 - `await loadReactivePulse(definition, id, options?)` is
   `reactivePulse(await loadPulse(…))`.
 - `createReactivePulse(definition, input, options?)` is
   `reactivePulse(createPulse(…))`.
 
-- Nested objects, arrays and rich text are views too, so a component that
-  receives `note.author` or an item of an array stays up to date.
-- A sub-pulse read through a view, `handle.pulse`, is a view of the child,
-  tracked on its own. `loadPulse` loads children with their parent; a
-  child loaded later does not notify the readers of its parent.
+- Nested objects, arrays, maps, counters, plain/rich text, trees and tree nodes
+  are views too, so a component that receives `note.author`, an array item or a
+  tree node stays up to date without re-running on unrelated sibling edits.
+- Key enumeration (`Object.keys`, `map.size`, `map.keys()`) and key presence
+  (`"k" in obj`, `Object.hasOwn`, `map.has`) re-run only when keys are added or
+  removed, not when an existing key's value changes.
+- Intentional boundaries: `PlainText` and `RichText` track per text field (bind
+  editors with `pulsify-prosemirror`, `pulsify-lexical` or `pulsify-codemirror`
+  for incremental edits), `Counter` tracks per counter, `Tree` structure methods
+  (`roots`, `nodes`, `getNode`, `parent`, `children`, `index`) track per tree
+  while `node.data` fields track individually, and `restorePulse` invalidates
+  all active readers of the pulse.
+- A sub-pulse read through a view, `handle.pulse`, is tracked by its own ID and
+  returns a view of the child tracked on its own. Loading or destroying one
+  child only notifies readers of that `handle.pulse`.
 - There is one view per pulse and `reactivePulse` can be called anywhere: in
   `setup`, a module or an event handler. It follows the pulse until
-  `destroyPulse`.
-- Every reader of a pulse re-runs after a change of that pulse, and Vue only
-  patches the DOM that changed. Split very large documents into sub-pulses.
+  `destroyPulse`. Vue's default scheduler batches multi-field updates from one
+  commit or remote sync; `flush: "sync"` watchers run synchronously per changed
+  dependency against the already-committed state.
 - Do not use `reactive(pulse)` or `ref(pulse)`: Vue does not proxy pulse
   objects, so nothing re-renders. A view can be kept in a `ref` or a
   `shallowRef`.

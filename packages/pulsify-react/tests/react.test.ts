@@ -1,8 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
-import { array, record, object, optional } from "@gin-quin/codec";
+import { array, map, record, object, optional } from "@gin-quin/codec";
 import {
 	arrayOperations,
 	connectPulse,
+	counter,
 	createMemoryConnector,
 	createPulse,
 	createPulseScope,
@@ -18,7 +19,9 @@ import {
 	richText,
 	sub,
 	tree,
+	type Counter,
 	type Pulse,
+	type PulseProperties,
 	type RichText,
 	type Tree,
 } from "pulsify-core";
@@ -950,4 +953,251 @@ test("a memoized child stays reactive when its parent starts reading a new key o
 	});
 	expect(rows).toBeGreaterThan(before);
 	expect(container.textContent).toContain("Renamed");
+});
+
+test("tracks Counter and Map reads finely and preserves memo identity", () => {
+	const Metrics = definePulse(
+		"ReactMetrics",
+		object({
+			title: "string",
+			likes: counter(),
+			views: counter(),
+			scores: map("string", object({ score: "int", tag: "string" })),
+		}),
+	).materialize();
+	const doc = track(
+		createPulse(
+			Metrics,
+			{
+				title: "Draft",
+				likes: counter(1),
+				views: counter(10),
+				scores: new Map([
+					["a", { score: 5, tag: "alpha" }],
+					["b", { score: 8, tag: "beta" }],
+				]),
+			},
+			{ scope: createPulseScope() },
+		),
+	);
+	const renders = { parent: 0, likes: 0, scoreA: 0 };
+	const Likes = memo(function Likes({ count }: { count: Counter }) {
+		renders.likes++;
+		return String(count.value);
+	});
+	const ScoreA = memo(function ScoreA({
+		entry,
+	}: {
+		entry: { score: number; tag: string };
+	}) {
+		renders.scoreA++;
+		return String(entry.score);
+	});
+	function View() {
+		renders.parent++;
+		const snap = usePulse(doc);
+		expect(snap.scores instanceof Map).toBe(true);
+		const a = snap.scores.get("a")!;
+		return [
+			snap.title,
+			"/",
+			h(Likes, { key: "likes", count: snap.likes }),
+			"/",
+			h(ScoreA, { key: "a", entry: a }),
+		];
+	}
+	const { container } = render(h(View));
+	expect(container.textContent).toBe("Draft/1/5");
+	expect(renders).toEqual({ parent: 1, likes: 1, scoreA: 1 });
+
+	// Unrelated counter and unrelated map entry do not re-render anything.
+	act(() => {
+		doc.views.increment(5);
+		doc.scores.set("b", { score: 99, tag: "beta2" });
+		doc.scores.get("a")!.tag = "alpha2";
+	});
+	expect(renders).toEqual({ parent: 1, likes: 1, scoreA: 1 });
+
+	// Incrementing likes re-renders parent + Likes, skips ScoreA.
+	act(() => {
+		doc.likes.increment(2);
+	});
+	expect(container.textContent).toBe("Draft/3/5");
+	expect(renders).toEqual({ parent: 2, likes: 2, scoreA: 1 });
+
+	// Updating score of "a" re-renders parent + ScoreA, skips Likes.
+	act(() => {
+		doc.scores.get("a")!.score = 42;
+	});
+	expect(container.textContent).toBe("Draft/3/42");
+	expect(renders).toEqual({ parent: 3, likes: 2, scoreA: 2 });
+});
+
+test("tracks materialized alias and derived presence/enumeration without value false positives", () => {
+	const Aliased = definePulse(
+		"ReactAliased",
+		object({
+			heading: "string",
+			subtitle: optional("string"),
+			first: "string",
+			last: "string",
+		}),
+	).materialize<
+		PulseProperties<"ReactAliased"> & {
+			title: string;
+			subTitle?: string;
+			fullName: string;
+			first: string;
+			last: string;
+		}
+	>(({ bind }) => ({
+		title: bind("heading"),
+		subTitle: bind("subtitle"),
+		fullName: {
+			get: (d) => `${d.first} ${d.last}`,
+			set: () => {
+				throw new TypeError("derived");
+			},
+		},
+	}));
+	const doc = track(
+		createPulse(
+			Aliased,
+			{ heading: "Hello", subtitle: "Sub", first: "Ada", last: "Lovelace" },
+			{ scope: createPulseScope() },
+		),
+	);
+	let keysRenders = 0;
+	let hasTitleRenders = 0;
+	let hasSubRenders = 0;
+	function Keys() {
+		keysRenders++;
+		return Object.keys(usePulse(doc)).sort().join(",");
+	}
+	function HasTitle() {
+		hasTitleRenders++;
+		return `${Object.hasOwn(usePulse(doc), "title")}/${Object.hasOwn(usePulse(doc), "fullName")}`;
+	}
+	function HasSub() {
+		hasSubRenders++;
+		const snap = usePulse(doc);
+		return `${Object.hasOwn(snap, "subTitle")}/${"subTitle" in snap}`;
+	}
+	const k = render(h(Keys));
+	const ht = render(h(HasTitle));
+	const hs = render(h(HasSub));
+	expect(k.container.textContent).toContain("title");
+	expect(k.container.textContent).toContain("subTitle");
+	expect(ht.container.textContent).toBe("true/true");
+	expect(hs.container.textContent).toBe("true/true");
+
+	// Updating alias/derived values does not re-render keys or presence components.
+	act(() => {
+		doc.title = "Changed";
+		doc.subTitle = "ChangedSub";
+		doc.first = "Grace";
+	});
+	expect({ keysRenders, hasTitleRenders, hasSubRenders }).toEqual({
+		keysRenders: 1,
+		hasTitleRenders: 1,
+		hasSubRenders: 1,
+	});
+
+	// Deleting optional alias re-renders keys and subTitle presence, not title presence.
+	act(() => {
+		delete doc.subTitle;
+	});
+	expect(k.container.textContent).not.toContain("subTitle");
+	expect(hs.container.textContent).toBe("false/false");
+	expect({ keysRenders, hasTitleRenders, hasSubRenders }).toEqual({
+		keysRenders: 2,
+		hasTitleRenders: 1,
+		hasSubRenders: 2,
+	});
+
+	// Re-adding optional alias restores keys and presence.
+	act(() => {
+		doc.subTitle = "Back";
+	});
+	expect(k.container.textContent).toContain("subTitle");
+	expect(hs.container.textContent).toBe("true/true");
+	expect({ keysRenders, hasTitleRenders, hasSubRenders }).toEqual({
+		keysRenders: 3,
+		hasTitleRenders: 1,
+		hasSubRenders: 3,
+	});
+});
+
+test("Map values() and entries() track lazily so unconsumed entries do not trigger re-renders", () => {
+	const Scores = definePulse(
+		"ReactLazyMap",
+		object({
+			scores: map("string", "int"),
+		}),
+	).materialize();
+	const doc = track(
+		createPulse(
+			Scores,
+			{
+				scores: new Map([
+					["a", 1],
+					["b", 2],
+					["c", 3],
+				]),
+			},
+			{ scope: createPulseScope() },
+		),
+	);
+	let valuesRenders = 0;
+	let entriesRenders = 0;
+	function FirstValue() {
+		valuesRenders++;
+		const first = usePulse(doc).scores.values().next().value;
+		return String(first);
+	}
+	function FirstEntry() {
+		entriesRenders++;
+		const entry = usePulse(doc).scores.entries().next().value;
+		return entry ? `${entry[0]}:${entry[1]}` : "";
+	}
+	const v = render(h(FirstValue));
+	const e = render(h(FirstEntry));
+	expect(v.container.textContent).toBe("1");
+	expect(e.container.textContent).toBe("a:1");
+	expect({ valuesRenders, entriesRenders }).toEqual({
+		valuesRenders: 1,
+		entriesRenders: 1,
+	});
+
+	// Editing later unconsumed entries does not re-render either component.
+	act(() => {
+		doc.scores.set("b", 20);
+		doc.scores.set("c", 30);
+	});
+	expect({ valuesRenders, entriesRenders }).toEqual({
+		valuesRenders: 1,
+		entriesRenders: 1,
+	});
+
+	// Editing the consumed first entry re-renders both.
+	act(() => {
+		doc.scores.set("a", 10);
+	});
+	expect(v.container.textContent).toBe("10");
+	expect(e.container.textContent).toBe("a:10");
+	expect({ valuesRenders, entriesRenders }).toEqual({
+		valuesRenders: 2,
+		entriesRenders: 2,
+	});
+
+	// Structural key addition re-renders because key-set changed.
+	act(() => {
+		doc.scores.set("0", 0);
+	});
+	expect(v.container.textContent).toBe("0");
+	expect(e.container.textContent).toBe("0:0");
+	expect({ valuesRenders, entriesRenders }).toEqual({
+		valuesRenders: 3,
+		entriesRenders: 3,
+	});
 });

@@ -10,10 +10,13 @@ import {
 	PulseRelay,
 } from "pulsify-core";
 import { flushSync } from "svelte";
-// What `$effect.root` and `$effect` compile to: a test file has no compiler.
+// What `$effect.root`, `$effect`, and `$derived` compile to: a test file has no compiler.
 // @ts-expect-error Svelte ships no types for its compiled-code runtime.
-import { effect_root, user_effect } from "svelte/internal/client";
-import { checkPulseViews } from "../../pulse/tests/pulseViewScenario";
+import { derived, effect_root, get, user_effect } from "svelte/internal/client";
+import {
+	checkFineGrainedPulseViews,
+	checkPulseViews,
+} from "../../pulse/tests/pulseViewScenario";
 import {
 	createSveltePulse,
 	loadSveltePulse,
@@ -30,6 +33,68 @@ test("SveltePulse tracks reads and writes to the pulse", () =>
 		},
 		flushSync,
 	));
+
+test("SveltePulse provides fine-grained reactivity without unrelated reruns", () =>
+	checkFineGrainedPulseViews(
+		(pulse) => new SveltePulse(pulse),
+		(run) => effect_root(() => user_effect(run)),
+		{
+			flush: async () => {
+				flushSync();
+				await Promise.resolve();
+			},
+			lazySubscription: true,
+			coalescesBatch: true,
+		},
+	));
+
+test("SveltePulse works with Svelte $derived without unrelated recomputation", async () => {
+	const SvelteDoc = definePulse(
+		"SvelteDerivedDoc",
+		object({ title: "string", description: "string" }),
+	).materialize();
+	const view = createSveltePulse(
+		SvelteDoc,
+		{ title: "Draft", description: "Body" },
+		{ scope: createPulseScope() },
+	);
+	let derivedRuns = 0;
+	let effectRuns = 0;
+	let seen = "";
+	const destroy = effect_root(() => {
+		const upper = derived(() => {
+			derivedRuns++;
+			return view.title.toUpperCase();
+		});
+		user_effect(() => {
+			effectRuns++;
+			seen = get(upper);
+		});
+	});
+	flushSync();
+	expect({ derivedRuns, effectRuns, seen }).toEqual({
+		derivedRuns: 1,
+		effectRuns: 1,
+		seen: "DRAFT",
+	});
+
+	view.description = "Changed";
+	flushSync();
+	expect({ derivedRuns, effectRuns }).toEqual({
+		derivedRuns: 1,
+		effectRuns: 1,
+	});
+
+	view.title = "Ready";
+	flushSync();
+	expect({ derivedRuns, effectRuns, seen }).toEqual({
+		derivedRuns: 2,
+		effectRuns: 2,
+		seen: "READY",
+	});
+	destroy();
+	await Promise.resolve();
+});
 
 const Note = definePulse("Note", object({ title: "string" })).materialize();
 

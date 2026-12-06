@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
-import { object } from "@gin-quin/codec";
+import { array, object } from "@gin-quin/codec";
 import {
+	arrayOperations,
 	connectPulse,
 	createMemoryConnector,
 	createPulse,
@@ -11,8 +12,17 @@ import {
 	loadPulse,
 	PulseRelay,
 } from "pulsify-core";
-import { createEffect, createRoot } from "solid-js";
-import { checkPulseViews } from "../../pulse/tests/pulseViewScenario";
+import {
+	createEffect,
+	createMemo,
+	createRoot,
+	mapArray,
+	untrack,
+} from "solid-js";
+import {
+	checkFineGrainedPulseViews,
+	checkPulseViews,
+} from "../../pulse/tests/pulseViewScenario";
 import {
 	createMutablePulse,
 	createPulsePresence,
@@ -25,6 +35,142 @@ test("createMutablePulse tracks reads and writes to the pulse", () =>
 	checkPulseViews(createMutablePulse, (run) => {
 		createRoot(() => createEffect(run));
 	}));
+
+test("createMutablePulse provides fine-grained reactivity without unrelated reruns", () =>
+	checkFineGrainedPulseViews(
+		createMutablePulse,
+		(run) =>
+			createRoot((dispose) => {
+				createEffect(run);
+				return dispose;
+			}),
+		{ lazySubscription: true, coalescesBatch: true },
+	));
+
+test("createMutablePulse works with Solid createMemo and untrack", () => {
+	const MemoNote = definePulse(
+		"SolidMemoNote",
+		object({ title: "string", description: "string" }),
+	).materialize();
+	const pulse = createPulse(
+		MemoNote,
+		{ title: "A", description: "B" },
+		{ scope: createPulseScope() },
+	);
+	const view = createMutablePulse(pulse);
+	let memoRuns = 0;
+	let effectRuns = 0;
+	let seen = "";
+	const dispose = createRoot((dispose) => {
+		const upper = createMemo(() => {
+			memoRuns++;
+			const ignored = untrack(() => view.description);
+			return `${view.title.toUpperCase()}:${ignored}`;
+		});
+		createEffect(() => {
+			effectRuns++;
+			seen = upper();
+		});
+		return dispose;
+	});
+	expect({ memoRuns, effectRuns, seen }).toEqual({
+		memoRuns: 1,
+		effectRuns: 1,
+		seen: "A:B",
+	});
+	// Untracked description change does not rerun memo or effect.
+	pulse.description = "B2";
+	expect({ memoRuns, effectRuns }).toEqual({ memoRuns: 1, effectRuns: 1 });
+	pulse.title = "c";
+	expect({ memoRuns, effectRuns, seen }).toEqual({
+		memoRuns: 2,
+		effectRuns: 2,
+		seen: "C:B2",
+	});
+	dispose();
+});
+
+test("createMutablePulse integrates with Solid mapArray (<For>) on moves, pushes, and item edits", () => {
+	const Todo = definePulse(
+		"SolidForTodo",
+		object({
+			title: "string",
+			items: array(object({ label: "string", done: "boolean" })),
+		}),
+	).materialize();
+	const pulse = createPulse(
+		Todo,
+		{
+			title: "List",
+			items: [
+				{ label: "A", done: false },
+				{ label: "B", done: false },
+			],
+		},
+		{ scope: createPulseScope() },
+	);
+	const view = createMutablePulse(pulse);
+	let listRuns = 0;
+	let order = "";
+	const itemCreates: Record<string, number> = {};
+	const labelRuns: Record<string, number> = {};
+	const doneRuns: Record<string, number> = {};
+	const dispose = createRoot((dispose) => {
+		const mapped = mapArray(
+			() => view.items,
+			(item) => {
+				const id = item.label;
+				itemCreates[id] = (itemCreates[id] ?? 0) + 1;
+				createEffect(() => {
+					labelRuns[id] = (labelRuns[id] ?? 0) + 1;
+					void item.label;
+				});
+				createEffect(() => {
+					doneRuns[id] = (doneRuns[id] ?? 0) + 1;
+					void item.done;
+				});
+				return id;
+			},
+		);
+		createEffect(() => {
+			listRuns++;
+			order = mapped().join(",");
+		});
+		return dispose;
+	});
+	expect({ listRuns, order, itemCreates, labelRuns, doneRuns }).toEqual({
+		listRuns: 1,
+		order: "A,B",
+		itemCreates: { A: 1, B: 1 },
+		labelRuns: { A: 1, B: 1 },
+		doneRuns: { A: 1, B: 1 },
+	});
+
+	// Unrelated title change does not rerun list or any item effect.
+	pulse.title = "Renamed";
+	expect(listRuns).toBe(1);
+
+	// Editing a nested item property updates only that property's effect; list does not reconcile.
+	pulse.items[0]!.done = true;
+	expect(listRuns).toBe(1);
+	expect(doneRuns).toEqual({ A: 2, B: 1 });
+	expect(labelRuns).toEqual({ A: 1, B: 1 });
+
+	// Reordering via move() updates list order via $TRACK while preserving row identity!
+	arrayOperations(pulse.items).move(0, 1);
+	expect(listRuns).toBe(2);
+	expect(order).toBe("B,A");
+	expect(itemCreates).toEqual({ A: 1, B: 1 });
+	expect(labelRuns).toEqual({ A: 1, B: 1 });
+	expect(doneRuns).toEqual({ A: 2, B: 1 });
+
+	// Pushing appends only the new row.
+	pulse.items.push({ label: "C", done: false });
+	expect(listRuns).toBe(3);
+	expect(order).toBe("B,A,C");
+	expect(itemCreates).toEqual({ A: 1, B: 1, C: 1 });
+	dispose();
+});
 
 const Note = definePulse("Note", object({ title: "string" })).materialize();
 

@@ -95,13 +95,15 @@ export default function Svelte() {
 		<>
 			<Seo
 				title="Svelte · Pulsify Docs"
-				description="pulsify-svelte makes pulses reactive in Svelte: what reads them re-renders after a local or remote change."
+				description="pulsify-svelte gives pulses fine-grained reactivity in Svelte: templates, $derived and $effect re-run only when what they read changes."
 			/>
 			<h1>Svelte</h1>
 			<p>
-				<code>pulsify-svelte</code> makes pulses reactive, as{" "}
-				<code>SvelteMap</code> does for a <code>Map</code>: what reads them
-				re-renders after a local or remote change.
+				<code>pulsify-svelte</code> gives pulses fine-grained reactivity, as{" "}
+				<code>SvelteMap</code> does for a <code>Map</code>: templates,{" "}
+				<code>$derived</code> and <code>$effect</code> re-run only when a field,
+				array index, map entry, structure or sub-pulse reference they read
+				changes, after a local or remote edit.
 			</p>
 			<CodeBlock title="terminal" code={install} />
 
@@ -146,7 +148,23 @@ export default function Svelte() {
 			<CodeBlock title="example.ts" code={wrap} />
 			<p>
 				It can be called anywhere, as often as needed: the view is created once
-				per pulse, and its nested objects, arrays and sub-pulses are views too.
+				per pulse, and its nested objects, arrays, maps, counters, texts, trees,
+				tree nodes and sub-pulses are views too. The pulse and each read slot
+				are subscribed to only while a template, <code>$derived</code> or{" "}
+				<code>$effect</code> reads them, and detach automatically on teardown or
+				conditional branch drops.
+			</p>
+			<p>
+				Tracking is per property, array index/length, map key, key presence (
+				<code>in</code>, <code>Object.hasOwn</code>, <code>map.has</code>), key
+				set (<code>Object.keys</code>, <code>map.size</code>,{" "}
+				<code>map.keys</code>) and individual sub-pulse handle (
+				<code>handle.pulse</code>). Intentional boundaries:{" "}
+				<code>PlainText</code> and <code>RichText</code> track per text field
+				(use editor bindings for incremental updates), <code>Counter</code>{" "}
+				tracks per counter, <code>Tree</code> structure methods track per tree
+				while <code>node.data</code> fields track individually, and{" "}
+				<code>restorePulse</code> invalidates all active readers of that pulse.
 			</p>
 
 			<h2>Presence</h2>

@@ -30,22 +30,34 @@ export function NotePage(props: { id: string }) {
 pulse: it loads the pulse of an ID, and again when the ID changes.
 `createPulseSignal()` is a signal for a pulse you create. Both hold the view
 that `createMutablePulse(pulse)` returns: a view of the live pulse whose reads
-Solid tracks, as `createMutable` does for a plain object. JSX, memos and effects
-that read it re-run after a local or remote change. Writes go straight to the
-pulse.
+Solid tracks with fine-grained dependencies, as `createMutable` does for a
+plain object. JSX, memos and effects re-run only when a value, key, structure
+or sub-pulse reference they read changes, after a local or remote edit. Writes
+go straight to the pulse.
 
-- Nested objects, arrays and rich text are views too, so a component that
-  receives `note.author` or an item of an array stays up to date. They keep
-  their identity, so `<For>` keeps its rows.
-- A sub-pulse read through a view, `handle.pulse`, is a view of the child,
-  tracked on its own. `loadPulse` loads children with their parent; a
-  child loaded later does not notify the readers of its parent.
+- Nested objects, arrays, maps, counters, plain/rich text, trees and tree nodes
+  are views too, so a component that receives `note.author`, an array item or a
+  tree node stays up to date without re-running on unrelated sibling edits.
+  They keep their identity, so `<For>` keeps its rows (and reorders via
+  `arrayOperations(arr).move` update `<For>` without recreating rows).
+- Key enumeration (`Object.keys`, `map.size`, `map.keys()`) and key presence
+  (`"k" in obj`, `Object.hasOwn`, `map.has`) re-run only when keys are added or
+  removed, not when an existing key's value changes.
+- Intentional boundaries: `PlainText` and `RichText` track per text field (bind
+  editors with `pulsify-prosemirror`, `pulsify-lexical` or `pulsify-codemirror`
+  for incremental edits), `Counter` tracks per counter, `Tree` structure methods
+  (`roots`, `nodes`, `getNode`, `parent`, `children`, `index`) track per tree
+  while `node.data` fields track individually, and `restorePulse` invalidates
+  all active readers of the pulse.
+- A sub-pulse read through a view, `handle.pulse`, is tracked by its own ID and
+  returns a view of the child tracked on its own. Loading or destroying one
+  child only notifies readers of that `handle.pulse`.
+- Multi-field updates from one commit or remote sync batch are flushed inside
+  Solid's `batch`, so effects run once with consistent state.
 - There is one view per pulse and `createMutablePulse` can be called anywhere:
-  in a component, a module or an event handler. It follows the pulse until
-  `destroyPulse`.
-- Every reader of a pulse re-runs after a change of that pulse, and Solid only
-  touches the DOM whose value changed. Split very large documents into
-  sub-pulses.
+  in a component, a module or an event handler. Subscriptions attach lazily
+  while effects or memos read the view and detach when those owners dispose or
+  when `destroyPulse` is called.
 - Pulses live on the client: never create or load one during server
   rendering. `createPulseResource` fails on the server.
 

@@ -2,7 +2,6 @@ import {
 	createPulse,
 	joinPresence,
 	loadPulse,
-	subscribePulse,
 	type AnyPulseDefinition,
 	type CreatePulseInput,
 	type CreatePulseOptions,
@@ -17,18 +16,22 @@ import { createPulseViews } from "pulsify-core/bindings";
 import { getCurrentScope, onScopeDispose, shallowRef } from "vue";
 
 /**
- * A view of the live pulse whose reads Vue tracks, as `reactive` does for a
- * plain object: templates, `computed` and watchers that read it re-run after
- * a local or remote change. Writes go through to the pulse.
+ * A view of the live pulse whose reads Vue tracks with fine-grained
+ * dependencies, as `reactive` does for a plain object: templates, `computed`
+ * and watchers re-run only when a value, key, structure or sub-pulse reference
+ * they read changes, after a local or remote edit. Writes go through to the
+ * pulse.
  *
  * Callable anywhere, with one view per pulse, which follows the pulse until
  * `destroyPulse`.
  */
 export const reactivePulse: <P extends Pulse<any>>(pulse: P) => P =
-	createPulseViews((pulse) => {
-		const version = shallowRef(0);
-		subscribePulse(pulse, () => version.value++);
-		return () => void version.value;
+	createPulseViews({
+		createSlot(subscribe) {
+			const version = shallowRef(0);
+			subscribe(() => version.value++);
+			return () => void version.value;
+		},
 	});
 
 /** `reactivePulse(await loadPulse(…))`. */

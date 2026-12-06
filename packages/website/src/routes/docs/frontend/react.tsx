@@ -126,8 +126,10 @@ export default function React() {
 			</p>
 			<CodeBlock title="ProjectPage.tsx" code={load} />
 			<p>
-				Objects and arrays keep their identity while nothing read below them
-				changes, so <code>memo</code> children skip. Never write to a pulse
+				Objects, arrays, maps, counters, texts and trees keep their identity
+				while nothing read below them changes, so <code>memo</code> children
+				skip. Maps track per key, presence and size; counters, plain/rich text
+				and trees compare by node revision in O(1). Never write to a pulse
 				during render. The{" "}
 				<a href={`${GITHUB_URL}/blob/main/packages/pulsify-react/README.md`}>
 					package README

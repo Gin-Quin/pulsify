@@ -11,6 +11,12 @@ import {
 } from "./richTextBinding.js";
 import { recordTextChange } from "../pulses/nodeRevisions.js";
 import {
+	recordFieldDelete,
+	recordFieldSet,
+	sameLeafValue,
+	type PulseChangeRecorder,
+} from "../pulses/pulseChanges.js";
+import {
 	validateVector,
 	type PulseVersionVector,
 } from "../connection/PulseVersionVector.js";
@@ -214,6 +220,8 @@ export class CoreModel {
 	 */
 	restoreSource:
 		((version: PulseVersionVector) => RestoreSource | undefined) | undefined;
+	/** Active granular change recorder during a commit/applyRows batch, if observed. */
+	changeRecorder: PulseChangeRecorder | undefined;
 	/** `time` is the writer's clock, for registers that record it. */
 	commit!: (ops: CoreOperation[], hint?: number, time?: number) => void;
 	/** `last` makes it a last-value write, which replaces the previous one. */
@@ -1584,6 +1592,7 @@ export class CoreModel {
 		// The raw fields: applying remote rows must not choose the actor.
 		if (patch.sid === this.actor)
 			this.localClock = Math.max(this.localClock, patch.clock + 1);
+		const recorder = this.changeRecorder;
 		const stamp: Stamp = [patch.lamport, patch.sid, patch.clock];
 		const single = patch.ops.length === 1 ? patch.ops[0] : undefined;
 		if (
@@ -1600,6 +1609,9 @@ export class CoreModel {
 			// A number assigned to a counter field builds its node below.
 			if (!layout?.counter) {
 				if (newer(stamp, node.stamps.get(key) ?? node.initialStamp)) {
+					const hadKey = recorder ? Object.hasOwn(node.data, key) : false;
+					const prevValue = recorder ? node.data[key] : undefined;
+					const prevChild = recorder ? node.child(key) : undefined;
 					node.stamps.set(key, stamp);
 					node.removeChild(key);
 					const value =
@@ -1609,6 +1621,17 @@ export class CoreModel {
 					if (node.layout?.counter)
 						this.addToCounter(node, (value as number) - (node.data[key] ?? 0));
 					node.data[key] = value;
+					if (recorder)
+						recordFieldSet(
+							recorder,
+							node,
+							key,
+							hadKey,
+							prevValue,
+							prevChild,
+							value,
+							undefined,
+						);
 				}
 				this.planned.delete(patch);
 				return;
@@ -1675,6 +1698,7 @@ export class CoreModel {
 					this.rootSchemaVersion = (built.value as Record<string, unknown>)[
 						"version"
 					] as number;
+					recorder?.recordReset();
 				}
 				continue;
 			}
@@ -1693,6 +1717,7 @@ export class CoreModel {
 					this.rootSchemaVersion = (built.value as Record<string, unknown>)[
 						"version"
 					] as number;
+					recorder?.recordReset();
 				}
 				for (const { path, runs, deleted } of restored.texts) {
 					let text = built.child;
@@ -1750,6 +1775,9 @@ export class CoreModel {
 									newer(stamp, node.stamps.get(key) ?? node.initialStamp)))
 						: newer(stamp, node.stamps.get(key) ?? node.initialStamp);
 				if (write) {
+					const hadKey = recorder ? Object.hasOwn(node.data, key) : false;
+					const prevValue = recorder ? node.data[key] : undefined;
+					const prevChild = recorder ? node.child(key) : undefined;
 					node.stamps.set(key, stamp);
 					node.removeChild(key);
 					if (op.kind === 1 && node.layout?.counter) {
@@ -1759,10 +1787,23 @@ export class CoreModel {
 							(built.value as number) - (node.data[key] ?? 0),
 						);
 					}
-					if (op.kind === 2) delete node.data[key];
-					else {
+					if (op.kind === 2) {
+						delete node.data[key];
+						if (recorder) recordFieldDelete(recorder, node, key, hadKey);
+					} else {
 						node.data[key] = built.value;
 						this.adopt(node, key, built.child);
+						if (recorder)
+							recordFieldSet(
+								recorder,
+								node,
+								key,
+								hadKey,
+								prevValue,
+								prevChild,
+								built.value,
+								built.child,
+							);
 					}
 				}
 			} else if (op.kind === 3) {
@@ -1782,7 +1823,16 @@ export class CoreModel {
 						}
 					}
 				}
-				this.remove(node, op.deletes);
+				const prevLength = !isText && recorder ? node.visible.length : 0;
+				const minDeleted = this.remove(node, op.deletes);
+				if (!isText && recorder && minDeleted >= 0)
+					recorder.recordArrayRange(
+						node,
+						minDeleted,
+						prevLength,
+						prevLength,
+						node.visible.length,
+					);
 				const count = op.values.length;
 				let insertedEntries: CoreEntry[] = emptyEntryArray;
 				if (count) {
@@ -1808,7 +1858,9 @@ export class CoreModel {
 					this.insertRun(node, entries, hint);
 					insertedEntries = entries;
 				}
-				if (isText)
+				if (isText) {
+					if (recorder && (minDeleted >= 0 || insertedEntries.length > 0))
+						recorder.recordSelf(node);
 					recordTextChange(
 						node,
 						structural,
@@ -1816,6 +1868,7 @@ export class CoreModel {
 						deletedEntries,
 						emptyEntryArray,
 					);
+				}
 			} else if (op.kind === 12) {
 				const chars = Array.from(op.text);
 				const count = chars.length;
@@ -1845,6 +1898,7 @@ export class CoreModel {
 						Object.hasOwn(attrs, RT_REDIRECT) ||
 						Object.hasOwn(attrs, RT_REMOVED));
 				if (structural) invalidateRichTextStructure(node);
+				if (recorder && count) recorder.recordSelf(node);
 				recordTextChange(
 					node,
 					structural,
@@ -1872,8 +1926,18 @@ export class CoreModel {
 						}
 					}
 				}
-				this.remove(node, ids);
-				if (isText)
+				const prevLength = !isText && recorder ? node.visible.length : 0;
+				const minDeleted = this.remove(node, ids);
+				if (!isText && recorder && minDeleted >= 0)
+					recorder.recordArrayRange(
+						node,
+						minDeleted,
+						prevLength,
+						prevLength,
+						node.visible.length,
+					);
+				if (isText) {
+					if (recorder && minDeleted >= 0) recorder.recordSelf(node);
 					recordTextChange(
 						node,
 						structural,
@@ -1881,6 +1945,7 @@ export class CoreModel {
 						deletedEntries,
 						emptyEntryArray,
 					);
+				}
 			} else if (op.kind === 4) {
 				flushDirtyArray(node);
 				const entry = node.entries.get(op.entry)!;
@@ -1893,12 +1958,23 @@ export class CoreModel {
 						: node.layout?.element,
 				);
 				if (newer(stamp, entry.write)) {
+					const prevValue = recorder ? entry.value : undefined;
+					const prevChild = recorder ? entry.child : undefined;
 					entry.write = stamp;
 					entry.value = built.value;
 					entry.child = built.child;
 					this.adopt(node, entry.id, built.child);
-					if (!entry.deleted)
-						node.data[node.visible.indexOf(entry)] = built.value;
+					if (!entry.deleted) {
+						const idx = node.visible.indexOf(entry);
+						node.data[idx] = built.value;
+						if (
+							recorder &&
+							(prevChild !== built.child ||
+								built.child !== undefined ||
+								!sameLeafValue(prevValue, built.value))
+						)
+							recorder.recordProp(node, String(idx));
+					}
 				}
 			} else if (op.kind === 6) {
 				const count = op.entries.length;
@@ -1941,7 +2017,8 @@ export class CoreModel {
 					entries.push(entry);
 				}
 				if (structural) invalidateRichTextStructure(node);
-				this.mark(node, entries, op.attributes, stamp);
+				const marked = this.mark(node, entries, op.attributes, stamp);
+				if (recorder && marked) recorder.recordSelf(node);
 				recordTextChange(
 					node,
 					structural,
@@ -1973,6 +2050,8 @@ export class CoreModel {
 		}
 	}
 	private syncArray(node: CoreNode): void {
+		const recorder = this.changeRecorder;
+		const prevVisible = recorder ? node.visible.slice() : undefined;
 		node.visible.length = 0;
 		node.data.length = 0;
 		for (const position of node.order) {
@@ -1981,6 +2060,29 @@ export class CoreModel {
 				node.visible.push(entry);
 				node.data.push(entry.value);
 			}
+		}
+		if (recorder && prevVisible) {
+			const prevLength = prevVisible.length;
+			const nextLength = node.visible.length;
+			const maxLen = Math.max(prevLength, nextLength);
+			let firstDiff = maxLen;
+			let lastDiff = -1;
+			for (let i = 0; i < maxLen; i++) {
+				if (prevVisible[i] !== node.visible[i]) {
+					if (i < firstDiff) firstDiff = i;
+					lastDiff = i;
+				}
+			}
+			if (firstDiff <= lastDiff || prevLength !== nextLength)
+				recorder.recordArrayRange(
+					node,
+					firstDiff <= lastDiff ? firstDiff : Math.min(prevLength, nextLength),
+					firstDiff <= lastDiff
+						? lastDiff + 1
+						: Math.min(prevLength, nextLength),
+					prevLength,
+					nextLength,
+				);
 		}
 	}
 	private retype(node: CoreNode, layout: PulseLayout | undefined) {
@@ -1994,6 +2096,7 @@ export class CoreModel {
 				if (field?.constant || field?.layout.frozen) {
 					node.data[key] = freezeConstant(structuredClone(node.data[key]));
 					node.removeChild(key);
+					this.changeRecorder?.recordProp(node, key);
 				} else
 					this.retype(
 						child,
@@ -2016,17 +2119,24 @@ export class CoreModel {
 		entries: readonly CoreEntry[],
 		attributes: Record<string, unknown>,
 		stamp: Stamp,
-	): void {
+	): boolean {
 		const pairs = Object.entries(attributes);
-		if (!pairs.length) return;
+		if (!pairs.length) return false;
 		const hasNode = Object.hasOwn(attributes, RT_NODE);
+		let changed = false;
 		for (const entry of entries) {
 			if (entry.marks === emptyMarks) entry.marks = new Map();
-			for (const [key, value] of pairs)
-				if (newer(stamp, entry.marks.get(key)?.stamp))
+			for (const [key, value] of pairs) {
+				const existing = entry.marks.get(key);
+				if (newer(stamp, existing?.stamp)) {
+					if (!existing || !sameLeafValue(existing.value, value))
+						changed = true;
 					entry.marks.set(key, { stamp, value });
+				}
+			}
 			if (hasNode) trackRichTextAnchor(node, entry);
 		}
+		return changed;
 	}
 	/**
 	 * The root a restore builds: the one its version had, at the schema
@@ -2476,6 +2586,7 @@ export class CoreModel {
 			for (let i = orderIndex + count; i < node.order.length; i++)
 				if (this.isActivePosition(node, node.order[i]!)) visibleIndex--;
 		}
+		const prevVisibleLength = node.visible.length;
 		insertSlice(node.visible, visibleIndex, entries);
 		if (count === 1) {
 			const value = first.value;
@@ -2491,18 +2602,26 @@ export class CoreModel {
 			}
 			insertSlice(node.data, visibleIndex, values);
 		}
+		if (this.changeRecorder && node.kind === "array")
+			this.changeRecorder.recordArrayRange(
+				node,
+				visibleIndex,
+				node.visible.length,
+				prevVisibleLength,
+				node.visible.length,
+			);
 	}
-	private remove(node: CoreNode, ids: readonly string[]) {
+	private remove(node: CoreNode, ids: readonly string[]): number {
 		const count = ids.length;
-		if (!count) return;
+		if (!count) return -1;
 		if (count === 1) {
 			const entry = node.entries.get(ids[0]!)!;
-			if (entry.deleted) return;
+			if (entry.deleted) return -1;
 			entry.deleted = true;
 			const position = node.visible.indexOf(entry);
 			node.visible.splice(position, 1);
 			node.data.splice(position, 1);
-			return;
+			return position;
 		}
 		let removed = 0;
 		for (let i = 0; i < count; i++) {
@@ -2512,10 +2631,11 @@ export class CoreModel {
 				removed++;
 			}
 		}
-		if (!removed) return;
+		if (!removed) return -1;
 		const visible = node.visible;
 		const data = node.data;
 		let write = 0;
+		let minDeleted = -1;
 		for (let read = 0; read < visible.length; read++) {
 			const entry = visible[read]!;
 			if (!entry.deleted) {
@@ -2524,10 +2644,13 @@ export class CoreModel {
 					data[write] = data[read];
 				}
 				write++;
+			} else if (minDeleted < 0) {
+				minDeleted = read;
 			}
 		}
 		visible.length = write;
 		data.length = write;
+		return minDeleted;
 	}
 }
 function findOrderIndex(

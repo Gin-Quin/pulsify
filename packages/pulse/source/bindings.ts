@@ -34,12 +34,28 @@ export {
 export type { CoreEntry, Stamp } from "./core/model.js";
 export type { CoreOperation } from "./core/operations.js";
 export { fingerprintBytes } from "./utilities/fingerprint.js";
-export { RichTextSymbol, PulseRefSymbol, prepareValue } from "./core/values.js";
+export {
+	CounterSymbol,
+	RichTextSymbol,
+	PulseRefSymbol,
+	prepareValue,
+} from "./core/values.js";
 export { TreeSymbol } from "./core/treeSchema.js";
-export { createPulseViews } from "./utilities/pulseViews.js";
+export {
+	createPulseViews,
+	type PulseViewAdapter,
+} from "./utilities/pulseViews.js";
+export {
+	subscribePulseChanges,
+	type ArrayIndexRange,
+	type PulseChangeBatch,
+	type PulseChangeListener,
+	type PulseNodeChange,
+} from "./pulses/pulseChanges.js";
 export {
 	directNodeRevision,
 	nodeRevision,
+	proxyNode,
 	textChangesSince,
 	type TextChange,
 } from "./pulses/nodeRevisions.js";

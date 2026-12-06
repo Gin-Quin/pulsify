@@ -9,8 +9,11 @@ import {
 	joinPresence,
 	PulseRelay,
 } from "pulsify-core";
-import { effectScope, watchEffect } from "vue";
-import { checkPulseViews } from "../../pulse/tests/pulseViewScenario";
+import { computed, effectScope, nextTick, watch, watchEffect } from "vue";
+import {
+	checkFineGrainedPulseViews,
+	checkPulseViews,
+} from "../../pulse/tests/pulseViewScenario";
 import {
 	createReactivePulse,
 	loadReactivePulse,
@@ -22,6 +25,64 @@ test("reactivePulse tracks reads and writes to the pulse", () =>
 	checkPulseViews(reactivePulse, (run) => {
 		watchEffect(run, { flush: "sync" });
 	}));
+
+test("reactivePulse provides fine-grained reactivity without unrelated reruns", () =>
+	checkFineGrainedPulseViews(
+		reactivePulse,
+		(run) => {
+			const scope = effectScope();
+			scope.run(() => {
+				watchEffect(run);
+			});
+			return () => scope.stop();
+		},
+		{ flush: () => nextTick(), coalescesBatch: true },
+	));
+
+test("reactivePulse works with Vue computed and watch on specific fields", async () => {
+	const VueDoc = definePulse(
+		"VueComputedDoc",
+		object({ title: "string", description: "string" }),
+	).materialize();
+	const view = createReactivePulse(
+		VueDoc,
+		{ title: "Draft", description: "Body" },
+		{ scope: createPulseScope() },
+	);
+	let computedRuns = 0;
+	let watchRuns = 0;
+	const scope = effectScope();
+	const upper = scope.run(() => {
+		const upper = computed(() => {
+			computedRuns++;
+			return view.title.toUpperCase();
+		});
+		watch(
+			() => view.title,
+			() => {
+				watchRuns++;
+			},
+		);
+		return upper;
+	})!;
+	expect(upper.value).toBe("DRAFT");
+	expect(computedRuns).toBe(1);
+	expect(watchRuns).toBe(0);
+
+	// Unrelated sibling field does not invalidate computed or trigger watch.
+	view.description = "Changed";
+	await nextTick();
+	expect(upper.value).toBe("DRAFT");
+	expect(computedRuns).toBe(1);
+	expect(watchRuns).toBe(0);
+
+	view.title = "Ready";
+	await nextTick();
+	expect(upper.value).toBe("READY");
+	expect(computedRuns).toBe(2);
+	expect(watchRuns).toBe(1);
+	scope.stop();
+});
 
 const Note = definePulse("Note", object({ title: "string" })).materialize();
 

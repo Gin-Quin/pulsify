@@ -42,6 +42,7 @@ export function destroyPulse(pulse: Pulse<any>): void {
 	disconnectPulse(pulse);
 	for (const connection of meta.connections) connection.dispose();
 	meta.listeners.clear();
+	meta.changeListeners.clear();
 	meta.rowListeners.clear();
 	meta.statusListeners.clear();
 	meta.options.scope.pulses.delete(meta.id);

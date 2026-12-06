@@ -115,13 +115,15 @@ export default function Vue() {
 		<>
 			<Seo
 				title="Vue · Pulsify Docs"
-				description="pulsify-vue makes pulses reactive in Vue, as reactive does for a plain object: what reads them re-renders after a local or remote change."
+				description="pulsify-vue gives pulses fine-grained reactivity in Vue, as reactive does for a plain object: templates, computed and watchers re-run only when what they read changes."
 			/>
 			<h1>Vue</h1>
 			<p>
-				<code>pulsify-vue</code> makes pulses reactive, as <code>reactive</code>{" "}
-				does for a plain object: what reads them re-renders after a local or
-				remote change.
+				<code>pulsify-vue</code> gives pulses fine-grained reactivity, as{" "}
+				<code>reactive</code> does for a plain object: templates,{" "}
+				<code>computed</code> and watchers re-run only when a field, array
+				index, map entry, structure or sub-pulse reference they read changes,
+				after a local or remote edit.
 			</p>
 			<CodeBlock title="terminal" code={install} />
 
@@ -164,7 +166,23 @@ export default function Vue() {
 			<CodeBlock title="example.ts" code={wrap} />
 			<p>
 				It can be called anywhere, as often as needed: the view is created once
-				per pulse, and its nested objects, arrays and sub-pulses are views too.
+				per pulse, and its nested objects, arrays, maps, counters, texts, trees,
+				tree nodes and sub-pulses are views too.
+			</p>
+			<p>
+				Tracking is per property, array index/length, map key, key presence (
+				<code>in</code>, <code>Object.hasOwn</code>, <code>map.has</code>), key
+				set (<code>Object.keys</code>, <code>map.size</code>,{" "}
+				<code>map.keys</code>) and individual sub-pulse handle (
+				<code>handle.pulse</code>). Vue&apos;s default scheduler batches
+				multi-field updates from one commit or remote sync;{" "}
+				<code>flush: "sync"</code> watchers run synchronously per changed
+				dependency against the already-committed state. Intentional boundaries:{" "}
+				<code>PlainText</code> and <code>RichText</code> track per text field
+				(use editor bindings for incremental updates), <code>Counter</code>{" "}
+				tracks per counter, <code>Tree</code> structure methods track per tree
+				while <code>node.data</code> fields track individually, and{" "}
+				<code>restorePulse</code> invalidates all active readers of that pulse.
 			</p>
 
 			<h2>Presence</h2>

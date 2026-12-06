@@ -2,7 +2,6 @@ import {
 	createPulse,
 	joinPresence,
 	loadPulse,
-	subscribePulse,
 	type AnyPulseDefinition,
 	type CreatePulseInput,
 	type CreatePulseOptions,
@@ -17,24 +16,20 @@ import { createPulseViews } from "pulsify-core/bindings";
 import { onDestroy } from "svelte";
 import { createSubscriber } from "svelte/reactivity";
 
-const view: <P extends Pulse<any>>(pulse: P) => P = createPulseViews((pulse) =>
-	createSubscriber((update) => {
-		// subscribePulse calls back at once: the reader is already up to date.
-		let subscribed = false;
-		const stop = subscribePulse(pulse, () => subscribed && update());
-		subscribed = true;
-		return stop;
-	}),
-);
+const view: <P extends Pulse<any>>(pulse: P) => P = createPulseViews({
+	createSlot: (subscribe) => createSubscriber(subscribe),
+});
 
 /**
- * A view of the live pulse whose reads Svelte tracks, as `SvelteMap` does for
- * a `Map`: templates, `$derived` and `$effect` that read it re-run after a
- * local or remote change. Writes go through to the pulse.
+ * A view of the live pulse whose reads Svelte tracks with fine-grained
+ * dependencies, as `SvelteMap` does for a `Map`: templates, `$derived` and
+ * `$effect` re-run only when a value, key, structure or sub-pulse reference
+ * they read changes, after a local or remote edit. Writes go through to the
+ * pulse.
  *
  * Callable anywhere, with one view per pulse: `new SveltePulse(pulse)` returns
- * the same object every time. The pulse is subscribed to only while an effect
- * reads it.
+ * the same object every time. The pulse and each read slot are subscribed to
+ * only while an effect or derived reads them.
  */
 export const SveltePulse = function (pulse: Pulse<any>) {
 	return view(pulse);
