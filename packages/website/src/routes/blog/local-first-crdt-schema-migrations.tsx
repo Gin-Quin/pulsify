@@ -239,9 +239,7 @@ export default function LocalFirstCrdtSchemaMigrations() {
 				</li>
 				<li>
 					Learn how schemas compile into wire validation in{" "}
-					<a href="/blog/the-first-typed-crdt-engine">
-						The first typed CRDT engine
-					</a>
+					<a href="/blog/the-first-typed-crdt-engine">A typed CRDT engine</a>
 				</li>
 				<li>
 					See how Pulsify stores patches without ever decoding schemas on the

@@ -93,7 +93,7 @@ export default function FirstTypedCrdtEngine() {
 				They protect your editor, not your documents.
 			</p>
 			<p>
-				Pulsify takes a different path. It is the first{" "}
+				Pulsify takes a different path. It is a{" "}
 				<strong>typed CRDT engine</strong>: the schema is not a thin wrapper
 				sitting on top of an untyped document tree. It is compiled directly into
 				the CRDT runtime, the binary wire codec and the patch validator.

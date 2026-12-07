@@ -17,7 +17,7 @@ export interface Article {
 export const articles: Article[] = [
 	{
 		path: "/blog/the-first-typed-crdt-engine",
-		title: "The first typed CRDT engine: why schemas belong inside the CRDT",
+		title: "A typed CRDT engine: why schemas belong inside the CRDT",
 		description:
 			"TypeScript wrappers over untyped CRDTs vanish at runtime. Pulsify compiles one schema into static types, wire validation, compact numeric slots and lazy migrations.",
 		date: "2026-11-30",

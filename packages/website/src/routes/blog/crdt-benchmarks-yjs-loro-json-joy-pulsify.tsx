@@ -426,10 +426,8 @@ export default function CrdtBenchmarksComparison() {
 			<CodeBlock title="terminal" code={reproduce} />
 			<p>
 				Want to see what makes Pulsify both fast and safe? Read{" "}
-				<a href="/blog/the-first-typed-crdt-engine">
-					The first typed CRDT engine
-				</a>{" "}
-				or see how Pulsify scales sync storage in{" "}
+				<a href="/blog/the-first-typed-crdt-engine">A typed CRDT engine</a> or
+				see how Pulsify scales sync storage in{" "}
 				<a href="/blog/one-database-per-user-scalability">
 					One database per user
 				</a>

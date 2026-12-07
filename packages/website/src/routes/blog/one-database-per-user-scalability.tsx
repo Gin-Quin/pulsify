@@ -255,9 +255,7 @@ export default function OneDatabasePerUserScalability() {
 				</li>
 				<li>
 					Read why every patch stays safe across peers in{" "}
-					<a href="/blog/the-first-typed-crdt-engine">
-						The first typed CRDT engine
-					</a>
+					<a href="/blog/the-first-typed-crdt-engine">A typed CRDT engine</a>
 				</li>
 			</ul>
 		</>
