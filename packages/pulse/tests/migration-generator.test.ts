@@ -40,7 +40,7 @@ function flat(t: T): T {
 }
 
 /** The library's schema of `t`. */
-function build(P: any, [k, a, b]: T): any {
+export function build(P: any, [k, a, b]: T): any {
 	const kid = (t: T) => build(P, t);
 	if (k === "float64" || k === "string") return k;
 	if (k === "literal") return P.literal(a);
@@ -94,7 +94,12 @@ function valid(t: T, v: any): boolean {
 		return (
 			v instanceof Map && all([...v.values()]) && [...v.keys()].every(keyed)
 		);
-	if (k === "tree") return isObject(v);
+	if (k === "tree")
+		return (
+			!!v?.roots ||
+			(isObject(v) &&
+				keysOf(v).every((n) => v[n]?.location && valid(a, v[n].data)))
+		);
 	if (k === "tuple")
 		return (
 			Array.isArray(v) &&
@@ -104,6 +109,40 @@ function valid(t: T, v: any): boolean {
 	if (k === "union") return a.some((u: T) => valid(u, v));
 	if (k === "tag") return a.some((u: [string, Fields]) => valid(variant(u), v));
 	return (k === "optional" && v === undefined) || valid(a, v);
+}
+
+/** A value without the members its schema retired: what a rebuilt field keeps. */
+function declared(t: T | undefined, v: any): any {
+	if (!t || v === null || typeof v !== "object") return v;
+	const [k, a] = flat(t);
+	const kid = (x: unknown) => declared(a, x);
+	const each = (f: (x: any, n: string) => unknown) =>
+		Object.fromEntries(keysOf(v).map((n) => [n, f(v[n], n)]));
+	if (k === "object")
+		return Object.fromEntries(
+			(a as Fields).flatMap(([n, u]) =>
+				n in v ? [[n, declared(u, v[n])]] : [],
+			),
+		);
+	if (k === "union")
+		return declared(
+			a.find((u: T) => valid(u, v)),
+			v,
+		);
+	if (k === "tag")
+		return declared(
+			variant(a.find(([n]: [string]) => n === v.type) ?? a[0]),
+			v,
+		);
+	if (k === "tuple") return v.map((x: unknown, i: number) => declared(a[i], x));
+	if (k === "tree") return each((x) => ({ ...x, data: kid(x.data) }));
+	if (k === "record") return each(kid);
+	if (v instanceof Map) return new Map([...v].map(([n, x]) => [n, kid(x)]));
+	return Array.isArray(v) && k === "array"
+		? v.map(kid)
+		: Array.isArray(a)
+			? kid(v)
+			: v;
 }
 
 /** The fields of a document of `t`: an object's, a record's keys, a variant's. */
@@ -129,7 +168,7 @@ type Place = [get: () => any, set?: Set];
 const fixed = ([k, a]: T): boolean =>
 	k === "constant" ||
 	k === "literal" ||
-	((k === "optional" || k === "versioned") && fixed(a));
+	((k === "optional" || k === "versioned" || k === "frozen") && fixed(a));
 /**
  * Every typed edit the schema allows under a value, the deepest first.
  * A `?` marks a variant that the value alone does not tell.
@@ -237,8 +276,13 @@ function steps(t: T, depth = 0): Step[] {
 		const name = depth ? label : label.replace("member", "field");
 		out.push([name + (depth > 1 ? ", nested" : ""), u, copy]);
 	};
+	// What is frozen is locked all the way down: a lock inside changes nothing.
 	const lift = (u: T, wrap: (x: T) => T, d = depth + 1) =>
-		out.push(...steps(u, d).map(([l, x, c]): Step => [l, wrap(x), c]));
+		out.push(
+			...steps(u, d)
+				.filter(([l]) => k !== "frozen" || !/^\+(frozen|constant)/.test(l))
+				.map(([l, x, c]): Step => [l, wrap(x), c]),
+		);
 	const wrapped = wrappers.includes(k);
 	if (!wrapped && depth < 2) to("+versioned", ["versioned", t]);
 	if (!wrapped && depth) {
@@ -501,8 +545,6 @@ export type Outcome = {
 	chain: Version[];
 	ledger: Row[];
 };
-/** A rule of Pulsify 21 that the tree does not follow yet: reported, not failed. */
-export const ruled = (path: string) => path.startsWith("rule");
 type Options = { small?: boolean; author?: Lib };
 
 /**
@@ -606,7 +648,16 @@ export function run(
 				if (row.sid !== actor.sid || row.clock <= actor.at) continue;
 				actor.at = row.clock;
 				const seen = a.vector(actor.p);
-				ledger.push({ row, v: actor.v, actor: actor.i, label, seen });
+				// A 20 migration sometimes wrote a widening field explicitly
+				// (notably Maps). That is a competing write in the register.
+				let action = label;
+				if (!A.states && label === "migration") {
+					const root = A.P.getPulseMeta(actor.p).model.root;
+					for (const [key, [, sid, clock]] of root.stamps)
+						if (sid === row.sid && clock === row.clock && !managed.includes(key))
+							action += " &." + key + " =";
+				}
+				ledger.push({ row, v: actor.v, actor: actor.i, label: action, seen });
 			}
 		};
 		capture(actors[0]!, "seed");
@@ -626,7 +677,9 @@ export function run(
 		const loaded = ({ p }: Actor) => A.P.getPulseMeta(p).loaded;
 		const options = (actor: Actor): Edit[] =>
 			live(() => {
-				if (!loaded(actor)) return [];
+				// A failed migration can leave the old document loaded. The
+				// failure counts on live, but it is not an author of version v.
+				if (!loaded(actor) || actor.p.version !== actor.v) return [];
 				return edits(A.P, chain[actor.v - 1]!.t, [() => actor.p]);
 			}, []);
 		const act = (actor: Actor, picked: Edit[]) => {
@@ -659,8 +712,11 @@ export function run(
 			if (R.int(2)) pull(actor, from);
 			const list = options(actor);
 			const picks = [R.int(64), R.int(64)].slice(R.int(3) ? 1 : 0);
+			if (!list.length) continue;
 			const picked = picks.map((i) => list[i % list.length]!);
-			if (list.length) act(actor, picked);
+			// A tree node is named after its transaction, which it has alone.
+			const alone = picked.some(([label]) => label.endsWith(" grow"));
+			act(actor, alone ? picked.slice(0, 1) : picked);
 		}
 		return true;
 	}
@@ -697,9 +753,10 @@ export function run(
 				.filter(kept(key))
 				.map((h: any) => h.value);
 		const history = (p: any) => [
-			...fieldsAt(top, shot(p)).map(
-				([key]) => versioned(top, key) && attempt(() => values(p, key)),
-			),
+			// By key: a record lists its keys in the order they came.
+			...fieldsAt(top, shot(p))
+				.sort()
+				.map(([key]) => versioned(top, key) && attempt(() => values(p, key))),
 			everVersioned && attempt(() => P.snapshotPulse(p, { at: b.vector(p) })),
 		];
 		const parts = ["value", "layout", "vector", "history"];
@@ -804,17 +861,17 @@ export function run(
 		const old = ledger.filter((r) => r.v === 1).map((r) => r.row);
 		const before = fresh(1);
 		const direct = fresh();
+		const returned: string[] = [];
 		check("migration", () => {
 			let want = shot(b.feed(before, old));
 			const got = shot(b.feed(direct, old));
-			const returned: string[] = [];
 			for (const { cb } of chain.slice(1)) {
 				const out = cb!(want);
 				returned.push(...Object.keys(out));
 				want = { ...want, ...out };
 			}
-			for (const [key] of fieldsAt(top, want)) {
-				const [here, there] = [canon(got[key]), canon(want[key])];
+			for (const [key, t] of fieldsAt(top, want)) {
+				const [here, there] = [canon(got[key]), canon(declared(t, want[key]))];
 				if (here !== there)
 					return `${key} is ${here}, the callbacks give ${there}`;
 			}
@@ -836,10 +893,13 @@ export function run(
 		// no newer author saw change nothing. A field retyped in place: what only
 		// authors of the first schema wrote shows as they see it.
 		for (const [key] of fieldsAt(top, doc)) {
-			const types = chain.map(({ t }) => typeAt(t, key));
-			const narrows = (t: T | undefined, i: number) =>
-				i && !(t && types[i - 1] && widens(types[i - 1]!, t));
-			const s = types.findIndex(narrows);
+			// A retired field keeps its last type, for when it returns.
+			let last: T | undefined;
+			const s = chain.findIndex(({ t }) => {
+				const [was, now] = [last, typeAt(t, key)];
+				last = now ?? last;
+				return was && now && !widens(was, now);
+			});
 			const value = (p: any) => canon(shot(p)[key]);
 			const sawLater = ({ row }: Row) =>
 				ledger.some(
@@ -856,7 +916,9 @@ export function run(
 					const rest = ledger
 						.filter((r) => !unseen.includes(r))
 						.map((r) => r.row);
-					const [got, without] = [x, b.feed(fresh(), rest, own(x))].map(value);
+					// Row by row, as `x` got them: it then migrates where `x` did.
+					const y = b.feed(fresh(), ...each(rest), own(x));
+					const [got, without] = [x, y].map(value);
 					return (
 						got !== without &&
 						`${key}: ${got}, ${without} without the unseen rows`
@@ -865,6 +927,7 @@ export function run(
 			if (
 				s < 0 &&
 				!refused &&
+				!returned.includes(key) &&
 				!later.some((r) => r.label.split(" &").some(touches))
 			)
 				check("rule: in place", () => {
@@ -880,7 +943,11 @@ export function run(
 			check("staged", () => {
 				for (let v = 2, rows = old; v <= n; v++, rows = b.rows(staged))
 					staged = b.feed(fresh(v), rows);
-				const [got, want] = [staged, direct].map((p) => canon(shot(p)));
+				// What the schema declares: a replica that skips the version that
+				// rebuilt a field, retired since, never held that value.
+				const [got, want] = [staged, direct].map((p) =>
+					canon(declared(top, shot(p))),
+				);
 				return got !== want && `${got}, directly ${want}`;
 			});
 		if (upgraded) path("staged", direct, () => staged);
@@ -903,8 +970,7 @@ if (import.meta.main) {
 	const here: Lib = { P, createRuntime, options: defaultPulseOptions, states };
 	const seeds = Number(process.env["PULSIFY_GEN_SEEDS"] ?? 400);
 	const replay = process.env["PULSIFY_GEN_TAPE"];
-	const hard = new Map<string, [tape: number[], small: boolean]>();
-	const rule = new Map<string, number>();
+	const failures = new Map<string, [tape: number[], small: boolean]>();
 	const play = (tape: readonly number[], small: boolean, seed?: number) => {
 		const R = chooser(tape, seed);
 		return { out: run(here, R, { small }), log: R.log };
@@ -915,15 +981,13 @@ if (import.meta.main) {
 		for (const [path] of out?.fails ?? [])
 			for (const kind of out!.kinds) {
 				const cell = `${kind} × ${path}`;
-				if (ruled(path)) rule.set(cell, (rule.get(cell) ?? 0) + 1);
-				else if (!hard.has(cell)) hard.set(cell, [log.map(([d]) => d), small]);
+				if (!failures.has(cell)) failures.set(cell, [log.map(([d]) => d), small]);
 			}
 		return log;
 	};
 	/** The failing cells, the first few with their shrunk tape and reason. */
 	const report = () => {
-		console.log("Rule of Pulsify 21, reported only:", Object.fromEntries(rule));
-		const cells = [...hard].map(([cell, [tape, small]], i) => {
+		const cells = [...failures].map(([cell, [tape, small]], i) => {
 			if (i > 2) return cell;
 			const path = cell.split(" × ")[1]!;
 			const fails = (next: number[]) =>
@@ -932,8 +996,7 @@ if (import.meta.main) {
 			const why = play(best, small).out!.fails.get(path)!.slice(0, 200);
 			return `${cell}: ${small ? "small " : ""}${JSON.stringify(best)}: ${why}`;
 		});
-		hard.clear();
-		rule.clear();
+		failures.clear();
 		expect(cells).toEqual([]);
 	};
 	describe("migration generator", () => {
@@ -953,7 +1016,7 @@ if (import.meta.main) {
 			const { out } = play(JSON.parse(replay!.replace("small", "")), small);
 			const rows = out?.ledger.map((r) => `${r.actor}@v${r.v}${r.label}`);
 			console.log(JSON.stringify(out?.chain), rows, out?.fails);
-			const failed = [...(out?.fails.keys() ?? [])].filter((p) => !ruled(p));
+			const failed = [...(out?.fails.keys() ?? [])];
 			expect(failed).toEqual([]);
 		});
 	});

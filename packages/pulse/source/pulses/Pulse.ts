@@ -164,6 +164,18 @@ export function snapshotPulse<P extends Pulse<any>>(
 		) {
 			return layout.snapshot(data, true) as PulseSnapshot<P>;
 		}
+		// A record root holds its keys beside its metadata, and a map among
+		// their values is only a Map through its layout too.
+		const element = layout?.kind === "record" ? layout.element : undefined;
+		if (element && containsMap(element))
+			return Object.fromEntries(
+				Object.entries(data).map(([key, value]) => [
+					key,
+					["id", "kind", "version", "generation"].includes(key)
+						? value
+						: element.snapshot(value),
+				]),
+			) as PulseSnapshot<P>;
 		return structuredClone(data) as PulseSnapshot<P>;
 	}
 	const clone = (value: any): any => {

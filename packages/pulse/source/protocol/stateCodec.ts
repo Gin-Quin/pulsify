@@ -26,7 +26,7 @@ import {
 	type CoreEntry,
 	type Stamp,
 } from "../core/model.js";
-import type { CorePatch } from "../core/operations.js";
+import { lastValueOfPatch, type CorePatch } from "../core/operations.js";
 import {
 	invalidateRichTextStructure,
 	isRichTextNode,
@@ -133,7 +133,23 @@ export function classifyPatchHistory(
 ): boolean {
 	if (!patch.ops.length) return false;
 	if (patch.time !== undefined) return true;
-	const ps = model.schemaFor(patch.schema);
+	const author = model.schemaFor(patch.schema);
+	// What a migration makes versioned keeps what older schemas wrote there,
+	// which the writes that follow address into: all but a last value, which
+	// every journal drops once it is replaced.
+	return (
+		writesHistory(patch, model, author) ||
+		(author !== model.compiled &&
+			!lastValueOfPatch(patch) &&
+			writesHistory(patch, model, model.compiled, true))
+	);
+}
+function writesHistory(
+	patch: CorePatch,
+	model: CoreModel,
+	ps: ReturnType<CoreModel["schemaFor"]>,
+	latest = false,
+): boolean {
 	if (ps?.root.versioned) return true;
 	for (const op of patch.ops) {
 		if (op.kind === 0) {
@@ -142,12 +158,15 @@ export function classifyPatchHistory(
 		}
 		if (op.kind === 10 || op.kind === 5 || op.kind === 12) return true;
 		const t = model.index.get(op.target);
-		if (!t) return true;
+		// A last-value write never needs replay prerequisites, even if a
+		// state has discarded its target.
+		if (!t) return !lastValueOfPatch(patch);
 		const l = model.authorLayout(t, ps);
 		// The author's layout of the target is unknown: keep the row.
-		if (!l && patch.schema !== model.schemaId) return true;
+		if (!l && !latest && patch.schema !== model.schemaId) return true;
 		if (op.kind === 1 || op.kind === 2) {
-			const key = model.fieldKey(t, op.field, l);
+			// The key is its author's: the latest schema may spell keys otherwise.
+			const key = model.fieldKey(t, op.field, latest ? t.layout : l);
 			const managed = !t.parent && managedFields.has(key);
 			if (managed && key === "version" && modelHasAnyHistory(model))
 				return true;
@@ -1200,7 +1219,11 @@ export function applyDecodedState(model: CoreModel, dec: DecodedStateV7): void {
 	}
 	if (model.maxVersion > 1 && model.root) {
 		const ver = model.root.data.version as number;
-		if (ver !== model.getRootState().schemaVersion) model.retypeRoot(ver);
+		if (ver !== model.getRootState().schemaVersion)
+			model.retypeRoot(
+				ver,
+				new Set([...Object.keys(dec.root.data), ...dec.root.stamps.keys()]),
+			);
 	}
 }
 

@@ -250,16 +250,16 @@ export function isGap(operations: Uint8Array): boolean {
 	);
 }
 /** What a journal reads from one last-value write, without a schema. */
-export type LastValue = { lamport: number; target: string; field: CoreField };
+export type LastValue = { schema: string; lamport: number; target: string; field: CoreField };
 /** `undefined` unless the patch is one last-value write. */
 export function lastValueOfPatch(patch: CorePatch): LastValue | undefined {
 	if (patch instanceof ScalarPatch)
 		return patch.last
-			? { lamport: patch.lamport, target: patch.target, field: patch.field }
+			? { schema: patch.schema, lamport: patch.lamport, target: patch.target, field: patch.field }
 			: undefined;
 	const op = patch.ops.length === 1 ? patch.ops[0]! : undefined;
 	return (op?.kind === 1 || op?.kind === 2) && op.last
-		? { lamport: patch.lamport, target: op.target, field: op.field }
+		? { schema: patch.schema, lamport: patch.lamport, target: op.target, field: op.field }
 		: undefined;
 }
 /** `undefined` unless the row is one last-value write. */
@@ -268,9 +268,7 @@ export function lastValueOf(operations: Uint8Array): LastValue | undefined {
 		const decoder = createDecoder(operations);
 		if (readVarUint(decoder) !== OPERATIONS_VERSION) return;
 		const lamport = readVarUint(decoder);
-		// Read the length first: `pos += read()` would add it to the stale position.
-		const schema = readVarUint(decoder);
-		decoder.pos += schema;
+		const schema = readVarString(decoder);
 		if (readVarUint(decoder) !== 1) return;
 		const kind = readVarUint(decoder);
 		if (kind !== 7 && kind !== 8) return;
@@ -279,7 +277,7 @@ export function lastValueOf(operations: Uint8Array): LastValue | undefined {
 			readVarUint(decoder) === 0
 				? readVarString(decoder)
 				: readVarUint(decoder);
-		return { lamport, target, field };
+		return { schema, lamport, target, field };
 	} catch {
 		return;
 	}
@@ -591,6 +589,10 @@ export function decodeCorePatch(
 				constants: v.constants,
 				texts: v.texts,
 			};
+			// Pulsify 20 also marked an unset optional text as a text. It
+			// has no characters. The field layout still validates undefined.
+			if (result.value === undefined && result.texts.length === 1 && !result.texts[0]!.length)
+				result.texts = [];
 			if (result.constants.length || result.texts.length)
 				validatePrepared(result);
 			return result;

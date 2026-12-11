@@ -106,7 +106,7 @@ function canonical(value: unknown): unknown {
 }
 
 /** Plain values as marks hold them: bytes and big integers included. */
-function sameValue(a: unknown, b: unknown): boolean {
+export function sameValue(a: unknown, b: unknown): boolean {
 	if (Object.is(a, b)) return true;
 	if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
 	if (a instanceof Uint8Array || b instanceof Uint8Array)

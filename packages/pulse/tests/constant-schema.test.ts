@@ -164,7 +164,7 @@ test("inline constants fingerprint like path annotations", () => {
 	);
 });
 
-test("migrations may freeze a field but not unfreeze it", () => {
+test("migrations rebuild a field when freezing or thawing it", () => {
 	const plain = object({ s: object({ a: "string" }) });
 	const locked = object({ s: frozen(object({ a: "string" })) });
 	const migrate = (
@@ -192,7 +192,8 @@ test("migrations may freeze a field but not unfreeze it", () => {
 	expect(() => (frozenTarget.s.a = "y")).toThrow();
 	frozenTarget.s = { a: "z" };
 	expect(frozenTarget.s.a).toBe("z");
-	expect(() => migrate(locked, plain)).toThrow(
-		"Migration cannot make constant field s.a mutable",
-	);
+	const thawed = migrate(locked, plain);
+	expect(thawed.s.a).toBe("x");
+	thawed.s.a = "y";
+	expect(thawed.s.a).toBe("y");
 });

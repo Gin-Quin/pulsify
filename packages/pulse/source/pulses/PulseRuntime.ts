@@ -22,7 +22,14 @@ import {
 	vectorCovers,
 	type PulseVersionVector,
 } from "../connection/PulseVersionVector.js";
-import { CoreModel, managedFields, type RestoreSource } from "../core/model.js";
+import {
+	CoreModel,
+	managedFields,
+	resolveLayout,
+	type CoreNode,
+	type RestoreSource,
+} from "../core/model.js";
+import { pushAttributeOps, pushDeleteOps } from "../core/editorTokens.js";
 import {
 	CorePatch,
 	ScalarPatch,
@@ -30,7 +37,7 @@ import {
 	type CoreScalar,
 } from "../core/operations.js";
 import { prepareValue, type PreparedValue } from "../core/values.js";
-import { containsMap } from "../core/schema.js";
+import { containsMap, unlocked } from "../core/schema.js";
 import { PulseError, asPulseError } from "../protocol/errors.js";
 import {
 	clockAt,
@@ -53,7 +60,7 @@ import { createObjectProxy } from "./PulseObject.js";
 import type { PulseOptions } from "./PulseOptions.js";
 import type { ProxyContext } from "./ProxyContext.js";
 import { warnMigrationDrift } from "./warnMigrationDrift.js";
-import { replayTo } from "./PulseReplay.js";
+import { replayTo, restoreSourceOf, sameValue } from "./PulseReplay.js";
 import { notifyScope } from "./scopeEvents.js";
 import {
 	containsSub,
@@ -511,20 +518,38 @@ export function createRuntime(
 		if (initialVersion > definition.migrations.length) return false;
 		migrating = true;
 		try {
+			const application = (data: Record<string, unknown>) =>
+				Object.fromEntries(
+					Object.entries(data).filter(([key]) => !managedFields.has(key)),
+				);
 			const initial = structuredClone(model.view()) as Record<string, unknown>;
 			let before = initial;
 			const changes = new Map<string, PreparedValue>();
+			const latest = definition.compiledSchema;
+			const fieldOf = (
+				schema: typeof latest,
+				key: string,
+				data: Record<string, unknown>,
+			) => schema?.layoutAt([key], data);
 			for (
 				let version = initialVersion;
 				version <= definition.migrations.length;
 				version++
 			) {
+				const from = definition.schemas?.[version - 1];
+				const to =
+					version < definition.migrations.length
+						? definition.schemas?.[version]
+						: latest;
 				const stored = structuredClone(before);
 				// A stored map is a record of key strings; a migrator reads the Map.
-				for (const field of definition.schemas?.[version - 1]?.root.fields ??
-					[])
-					if (containsMap(field.layout) && Object.hasOwn(stored, field.key))
-						stored[field.key] = field.layout.snapshot(stored[field.key]);
+				for (const key of Object.keys(stored)) {
+					const layout = managedFields.has(key)
+						? undefined
+						: fieldOf(from, key, stored);
+					if (layout && containsMap(layout))
+						stored[key] = layout.snapshot(stored[key]);
+				}
 				const update = definition.migrations[version - 1]!.migrator(stored);
 				if (!update || typeof update !== "object" || Array.isArray(update))
 					throw new TypeError("Migration must return an object");
@@ -539,7 +564,55 @@ export function createRuntime(
 				)
 					throw new TypeError("Migration must return an object");
 				const data = prepared.value as Record<string, unknown>;
-				for (const [key, value] of Object.entries(data))
+				// Subsequent migrators see detached stored data, without view methods
+				// or initialization markers from an earlier step.
+				const merged = { ...before, ...data, version: version + 1 };
+				// Validate and normalize before the next callback. Root fields that
+				// this step retired stay in storage, outside its projection.
+				const after: Record<string, unknown> = to
+					? {
+							...merged,
+							...(model.prepareRoot(prepareValue(merged), to).value as Record<
+								string,
+								unknown
+							>),
+						}
+					: merged;
+				if (from?.root.constant) {
+					if (!sameValue(application(before), application(after)))
+						throw new TypeError("Migration cannot change a constant document");
+					if (to && !to.root.constant)
+						throw new TypeError(
+							"Migration cannot remove a root constant annotation",
+						);
+				}
+				// A step is checked in its own two schemas: a replica that skips
+				// versions accepts what one that stops at each of them accepts.
+				const thawed =
+					from && to && !from.root.constant
+						? unlocked(
+								resolveLayout(from.root, before),
+								resolveLayout(to.root, after),
+							)
+						: undefined;
+				if (thawed !== undefined)
+					throw new TypeError(
+						`Migration cannot make constant field ${thawed.slice(1)} mutable`,
+					);
+				for (const key of Object.keys(data)) {
+					const value = after[key];
+					const previous = fieldOf(from, key, before);
+					if (
+						previous?.constant &&
+						previous.kind !== "literal" &&
+						before[key] !== undefined &&
+						!sameValue(before[key], value)
+					)
+						throw new TypeError(
+							`Migration cannot change constant field ${key}`,
+						);
+					if (to && !fieldOf(to, key, after))
+						throw new TypeError(`Unknown migration schema property ${key}`);
 					changes.set(key, {
 						value,
 						constants: prepared.constants
@@ -549,192 +622,58 @@ export function createRuntime(
 							.filter((path) => path[0] === key)
 							.map((path) => path.slice(1)),
 					});
-				// Subsequent migrators see detached stored data, without view methods
-				// or initialization markers from an earlier step.
-				before = { ...before, ...data, version: version + 1 };
-				changes.set("version", prepareValue(version + 1));
+				}
+				before = after;
 			}
-			const latest = definition.compiledSchema;
-			const source = definition.schemas?.[initialVersion - 1];
-			const normalized = model.prepareRoot(prepareValue(before), latest)
-				.value as Record<string, unknown>;
-			const sameConstant = (left: unknown, right: unknown): boolean => {
-				if (left === right) return true;
-				if (
-					left === null ||
-					right === null ||
-					typeof left !== "object" ||
-					typeof right !== "object"
-				)
-					return false;
-				if (left instanceof Uint8Array || right instanceof Uint8Array)
-					return (
-						left instanceof Uint8Array &&
-						right instanceof Uint8Array &&
-						left.length === right.length &&
-						left.every((byte, index) => byte === right[index])
-					);
-				if (Array.isArray(left) !== Array.isArray(right)) return false;
-				const keys = Object.keys(left);
-				return (
-					keys.length === Object.keys(right).length &&
-					keys.every(
-						(key) =>
-							Object.hasOwn(right, key) &&
-							sameConstant(
-								(left as Record<string, unknown>)[key],
-								(right as Record<string, unknown>)[key],
-							),
-					)
-				);
-			};
-			if (source?.root.constant) {
-				const application = (data: Record<string, unknown>) =>
-					Object.fromEntries(
-						Object.entries(data).filter(
-							([key]) => !["id", "kind", "version", "generation"].includes(key),
-						),
-					);
-				if (!sameConstant(application(initial), application(normalized)))
-					throw new TypeError("Migration cannot change a constant document");
-				if (latest && !latest.root.constant)
-					throw new TypeError(
-						"Migration cannot remove a root constant annotation",
-					);
-			}
+			changes.set("version", prepareValue(model.maxVersion));
+			const normalized = before;
 			for (const [key, prepared] of changes) {
 				if (key === "version") continue;
-				const previous = source?.fieldAt([key], initial);
-				const field = latest?.fieldAt([key], normalized);
-				const previousLayout =
-					previous?.layout ?? source?.layoutAt([key], initial);
-				const fieldLayout =
-					field?.layout ?? latest?.layoutAt([key], normalized);
-				if (previous?.constant || previousLayout?.constant) {
-					if (!sameConstant(initial[key], prepared.value))
-						throw new TypeError(
-							`Migration cannot change constant field ${key}`,
-						);
-					// An unchanged immutable register needs no replacement operation.
+				const layout = fieldOf(latest, key, normalized);
+				// What a later step retired is not written, and a constant that kept
+				// its value needs no operation.
+				if (
+					(latest && !layout) ||
+					(layout?.constant &&
+						model.fieldChain(key, initialVersion).layout?.constant &&
+						sameValue(initial[key], normalized[key]))
+				)
 					changes.delete(key);
-					continue;
-				}
-				if (latest && !fieldLayout)
-					throw new TypeError(`Unknown migration schema property ${key}`);
-				changes.set(key, model.normalize(prepared, fieldLayout));
+				else
+					changes.set(
+						key,
+						model.normalize({ ...prepared, value: normalized[key] }, layout),
+					);
 			}
-			const annotations = (
-				schema: typeof latest,
-				data: Record<string, unknown>,
-				key: string,
-			) => {
-				const constants: string[][] = [],
-					texts: string[][] = [],
-					counters: string[][] = [];
-				const visit = (value: unknown, path: string[], relative: string[]) => {
-					const layout = schema?.layoutAt(path, data);
-					if (!layout) return;
-					if (layout.constant) {
-						constants.push(relative);
-						return;
-					}
-					if (layout.richText) {
-						if (typeof value === "string") texts.push(relative);
-						return;
-					}
-					// A number that becomes a counter, or stops being one, is rebuilt.
-					if (layout.counter) {
-						if (typeof value === "number") counters.push(relative);
-						return;
-					}
-					if (
-						!value ||
-						typeof value !== "object" ||
-						value instanceof Uint8Array
-					)
-						return;
-					for (const child of Object.keys(value))
-						visit(
-							(value as Record<string, unknown>)[child],
-							[...path, child],
-							[...relative, child],
-						);
-				};
-				visit(data[key], [key], []);
-				return { constants, texts, counters };
-			};
-			const signature = (paths: Record<string, string[][]>) =>
-				JSON.stringify(
-					["constants", "texts", "counters"].map((kind) =>
-						paths[kind]!.map((path) => JSON.stringify(path)).sort(),
-					),
-				);
-			const mergePaths = (
-				left: string[][],
-				right: string[][],
-				removed: string[][],
-			) => {
-				const drop = new Set(removed.map((path) => JSON.stringify(path)));
-				const result = new Map<string, string[]>();
-				for (const path of left)
-					if (!drop.has(JSON.stringify(path)))
-						result.set(JSON.stringify(path), path);
-				for (const path of right) result.set(JSON.stringify(path), path);
-				return [...result.values()];
-			};
+			const root = model.root!;
+			// What is rebuilt as it was: a text keeps all of its characters, and
+			// the attributes they carry, which a value does not hold.
+			let kept: RestoreSource | undefined;
+			const asItWas = new Set<string>();
 			if (latest)
 				for (const key of Object.keys(normalized)) {
 					if (managedFields.has(key)) continue;
-					const field = latest.fieldAt([key], normalized);
-					const layout = field?.layout ?? latest.layoutAt([key], normalized);
-					if (!layout) continue;
-					const original = annotations(source, initial, key);
-					for (const path of original.constants) {
-						const replacement = latest.layoutAt([key, ...path], normalized);
-						if (replacement && !replacement.constant)
-							throw new TypeError(
-								`Migration cannot make constant field ${[key, ...path].join(".")} mutable`,
-							);
-					}
-					// A retired field is retained by existing storage; its absence from
-					// the latest schema alone must not synthesize a mutable replacement.
-					const previous = {
-						constants: original.constants.filter((path) =>
-							latest.layoutAt([key, ...path], normalized),
-						),
-						texts: original.texts.filter((path) =>
-							latest.layoutAt([key, ...path], normalized),
-						),
-						counters: original.counters.filter((path) =>
-							latest.layoutAt([key, ...path], normalized),
-						),
-					};
-					const next = annotations(latest, normalized, key);
+					const layout = fieldOf(latest, key, normalized);
+					// The rule: what the chain did not widen is rebuilt, as a new value
+					// of the new schema, and wins by its epoch.
 					if (
-						signature(previous) === signature(next) &&
+						!layout ||
 						model.epoch(key, initialVersion) ===
 							model.epoch(key, model.maxVersion)
 					)
 						continue;
-					const prepared = model.normalize(
-						changes.get(key) ?? prepareValue(normalized[key]),
-						layout,
-					);
-					// Replace the enclosing root field with an explicit snapshot capture.
-					// This detaches old child IDs, so late v1 edits cannot change a newly
-					// constant descendant. Paths are relative to the captured field and
-					// include concrete array indices/map keys rather than schema wildcards.
-					changes.set(key, {
-						value: prepared.value,
-						constants: mergePaths(
-							prepared.constants,
-							next.constants,
-							previous.constants,
-						),
-						texts: mergePaths(prepared.texts, next.texts, previous.texts),
-					});
+					let value = changes.get(key);
+					if (!value) {
+						asItWas.add(key);
+						kept ??= restoreSourceOf(root);
+						value = prepareValue(
+							kept.texts.some(({ path }) => path[0] === key)
+								? kept.value[key]
+								: normalized[key],
+						);
+					}
+					changes.set(key, model.normalize(value, layout));
 				}
-			const root = model.root!;
 			const ops: CoreOperation[] = [...changes].map(([key, value]) => ({
 				kind: 1,
 				target: root.id,
@@ -742,6 +681,34 @@ export function createRuntime(
 				value,
 			}));
 			model.commit(ops);
+			// ponytail: a second row, since the attributes address characters the
+			// first one creates. One row if a reader may never see the text bare.
+			const marks: CoreOperation[] = [];
+			for (const { path, runs, deleted } of kept?.texts ?? []) {
+				let text: CoreNode | undefined = asItWas.has(path[0]!)
+					? root
+					: undefined;
+				for (const key of path)
+					text =
+						text?.kind === "object"
+							? text.child(key)
+							: text?.visible[Number(key)]?.child;
+				if (text?.kind !== "text" || text.layout?.plainText) continue;
+				const ids = text.visible.map((entry) => entry.id);
+				for (const { start, count, attributes } of runs)
+					pushAttributeOps(
+						marks,
+						text.id,
+						ids.slice(start, start + count),
+						attributes,
+					);
+				pushDeleteOps(
+					marks,
+					text.id,
+					deleted.map((index) => ids[index]!),
+				);
+			}
+			if (marks.length) model.commit(marks);
 			return true;
 		} finally {
 			migrating = false;

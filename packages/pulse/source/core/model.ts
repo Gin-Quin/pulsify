@@ -32,6 +32,7 @@ import {
 	containsMap,
 	isKeyed,
 	schemaFingerprint,
+	widens,
 	type CompiledPulseSchema,
 	type PulseLayout,
 } from "./schema.js";
@@ -348,25 +349,36 @@ export class CoreModel {
 			incomingSnapshot,
 		);
 	}
-	private readonly epochs = new Map<string, number[]>();
-	/**
-	 * How many times the migrations up to a version changed, under a root
-	 * field, what cannot be retyped in place: its locks and its tuples. Each
-	 * such migration rewrites the field, and what was written before loses.
-	 */
-	epoch(key: string, version: number): number {
-		let counts = this.epochs.get(key);
-		if (!counts) {
-			// ponytail: per document; share it per definition if that ever shows.
-			this.epochs.set(key, (counts = [0, 0]));
-			let before = fixedShape(this.schemaAtVersion(1)?.root, key);
-			for (let v = 2; v <= this.maxVersion; v++) {
-				const shape = fixedShape(this.schemaAtVersion(v)?.root, key);
-				counts[v] = counts[v - 1]! + Number(shape !== before);
-				before = shape;
+	/** A retired field keeps its last layout and its epoch until it returns. */
+	fieldChain(key: string, version: number, root = this.root) {
+		let layout: PulseLayout | undefined;
+		let epoch = 0;
+		for (let v = 1; v <= version; v++) {
+			let parent = this.schemaAtVersion(v)?.root;
+			if (parent?.variants) {
+				// A tagged root has a fixed variant. Its discriminant is a
+				// literal in the creation layout, independent of mutable data.
+				const tag = root?.wireLayout?.fieldsByKey.get(parent.tagName!)?.layout
+					.schema;
+				parent =
+					typeof tag === "object" && tag._type === "literal"
+						? parent.variants.get(String(tag.value))
+						: undefined;
 			}
+			const next = isKeyed(parent)
+				? parent.element
+				: parent?.fieldsByKey.get(key)?.layout;
+			if (!next) continue;
+			if (layout && !widens(layout, next)) epoch++;
+			layout = next;
 		}
-		return counts[version] ?? 0;
+		return { layout, epoch };
+	}
+	/** A journal compares last-value writes by stamp alone, never by epoch. */
+	epoch(key: string, version: number, root = this.root): number {
+		return root?.parent || version <= 1
+			? 0
+			: this.fieldChain(key, version, root).epoch;
 	}
 	/**
 	 * How far a write of a root field, made in a schema version, is ahead of
@@ -455,16 +467,30 @@ export class CoreModel {
 		this.rootGeneration = generation;
 		this.rootSchemaVersion = schemaVersion;
 	}
-	retypeRoot(version: number): void {
-		if (!this.root) return;
-		const compiled = this.schemaAtVersion(version);
-		if (compiled)
-			this.retype(
-				this.root,
-				compiled.root,
-				this.schemaAtVersion(this.rootSchemaVersion)?.root,
-			);
+	retypeRoot(version: number, writes: ReadonlySet<string>): void {
+		const { root } = this;
+		if (!root) return;
+		const from = this.schemaAtVersion(this.rootSchemaVersion)?.root;
+		const to = this.schemaAtVersion(version)?.root;
+		// A new epoch replaces the entire key set of a record. In a fixed
+		// schema every declared slot (even an unset optional) is captured.
+		// An omitted declared slot is a Pulsify 20 in-place migration.
+		const fields = resolveLayout(to, root.data)?.fieldsByKey;
+		for (const key of new Set([
+			...Object.keys(root.data),
+			...root.stamps.keys(),
+		])) {
+			if (writes.has(key) || this.ahead(root, key, version) <= 0) continue;
+			// A 20 bump retained this slot, but no write of the new epoch
+			// owns it. A real capture must win even over a later old stamp.
+			root.stamps.delete(key);
+			if (fields?.has(key)) continue;
+			root.removeChild(key);
+			delete root.data[key];
+			this.changeRecorder?.recordProp(root, key);
+		}
 		this.rootSchemaVersion = version;
+		if (to) this.retype(root, to, from);
 	}
 	syncSequence(node: CoreNode): void {
 		if (node.kind === "text") this.syncText(node);
@@ -625,7 +651,10 @@ export class CoreModel {
 					target: node.id,
 					field: this.maxVersion > 1 ? key : (field?.id ?? key),
 					value,
-					...(this.plain(layout, value) ? { last: true as const } : {}),
+					...(this.plain(layout, value) &&
+					!this.epoch(key, this.maxVersion, node)
+						? { last: true as const }
+						: {}),
 				},
 			],
 			undefined,
@@ -644,7 +673,9 @@ export class CoreModel {
 						kind: 2,
 						target: node.id,
 						field: this.field(node, key),
-						...(layout?.versioned ? {} : { last: true as const }),
+						...(layout?.versioned || this.epoch(key, this.maxVersion, node)
+							? {}
+							: { last: true as const }),
 					},
 				],
 				undefined,
@@ -919,7 +950,9 @@ export class CoreModel {
 		value: PreparedValue,
 		field: { constant: boolean; richText: boolean } | undefined,
 	): PreparedValue {
-		if (!field?.constant && !field?.richText) return value;
+		// An optional field that is unset holds nothing to mark.
+		if ((!field?.constant && !field?.richText) || value.value === undefined)
+			return value;
 		return {
 			...value,
 			constants: field.constant ? [...value.constants, []] : value.constants,
@@ -1355,28 +1388,18 @@ export class CoreModel {
 							value: target.data.version as number,
 							stamp: target.stamps.get("version") ?? target.initialStamp,
 						};
-						const oldSchema = this.schemas[next - 2];
-						const wasConstant =
-							oldSchema?.fieldAt([key], target.data)?.constant ??
-							oldSchema?.layoutAt([key], target.data)?.constant ??
-							false;
-						const nowConstant =
-							patchSchema?.fieldAt([key], target.data)?.constant ??
-							patchSchema?.layoutAt([key], target.data)?.constant ??
-							false;
 						const concurrent =
 							covered ||
 							next > prior.value ||
 							(deps.get(prior.stamp[1]) ?? 0) <= prior.stamp[2];
+						// A migration rebuilds what its chain rebuilt, constant or not.
 						const captured =
 							!target.parent &&
 							op.kind === 1 &&
-							op.value.constants.some((path) => path.length === 0) &&
-							Number.isSafeInteger(next) &&
 							next >= 2 &&
 							next <= this.maxVersion &&
-							!wasConstant &&
-							nowConstant &&
+							(this.epoch(key, next, target) > 0 ||
+								!this.fieldChain(key, 1, target).layout) &&
 							concurrent;
 						if (!captured)
 							throw new PulseError(
@@ -2073,7 +2096,12 @@ export class CoreModel {
 								built.value,
 								built.child,
 							);
-						if (built.child && operationLayout !== node.layout)
+						// What a migration builds is of the schema its row moves to.
+						if (
+							built.child &&
+							operationLayout !== node.layout &&
+							patchVersion <= this.rootSchemaVersion
+						)
 							this.carry(node, key, built.child, operationLayout);
 					}
 				}
@@ -2327,7 +2355,13 @@ export class CoreModel {
 		this.planned.delete(patch);
 		if (this.maxVersion > 1 && this.root) {
 			const version = this.root.data.version as number;
-			if (version !== this.rootSchemaVersion) this.retypeRoot(version);
+			if (version !== this.rootSchemaVersion) {
+				const writes = new Set<string>();
+				for (const op of patch.ops)
+					if ((op.kind === 1 || op.kind === 2) && op.target === this.root.id)
+						writes.add(this.fieldKey(this.root, op.field));
+				this.retypeRoot(version, writes);
+			}
 		}
 	}
 	private syncArray(node: CoreNode): void {
@@ -2466,15 +2500,23 @@ export class CoreModel {
 		was: PulseLayout | undefined,
 	): void {
 		const field = parent.layout?.fieldsByKey.get(key);
+		// A retired field keeps the layout of the last version that declares it.
+		const layout =
+			childLayout(parent, key, parent.layout) ??
+			(parent === this.root
+				? this.fieldChain(key, this.rootSchemaVersion).layout
+				: undefined);
+		const own = child.layout && this.layoutRef(child.layout)[0];
 		if (field?.constant || field?.layout.frozen) {
 			parent.data[key] = freezeConstant(structuredClone(parent.data[key]));
 			parent.removeChild(key);
 			this.changeRecorder?.recordProp(parent, key);
-		} else
+		} else if (layout || !parent.layout)
 			this.retype(
 				child,
-				childLayout(parent, key, parent.layout),
-				childLayout(parent, key, was),
+				layout,
+				childLayout(parent, key, was) ??
+					(own ? this.place(child, this.schemaAtVersion(own)!) : undefined),
 			);
 	}
 	/** Give entries of a text their attributes, where this write is the newest. */
@@ -2662,7 +2704,24 @@ export class CoreModel {
 			text = false,
 			depth = 0,
 			grammarChecked = false,
+			column = false,
 		): { value: any; child: CoreNode | undefined } => {
+			// The generic codec aligns object keys in an array by columns. A
+			// missing key can therefore arrive as undefined. Only discard it
+			// where the keyed layout cannot store an explicit undefined.
+			if (validate && column && current && value && typeof value === "object") {
+				const keyed = resolveLayout(current, value);
+				if (isKeyed(keyed))
+					for (const key of Object.keys(value)) {
+						if (value[key] !== undefined) continue;
+						try {
+							keyed.key?.decode(key);
+							keyed.element.assert(undefined);
+						} catch {
+							delete value[key];
+						}
+					}
+			}
 			const captured =
 				!(documentRoot && depth === 0) &&
 				(constant ||
@@ -2801,6 +2860,7 @@ export class CoreModel {
 						false,
 						depth + (isText ? 0 : 1),
 						grammarChecked,
+						values.length > 1,
 					);
 					const entry: CoreEntry = {
 						id: entryId,
@@ -2849,6 +2909,7 @@ export class CoreModel {
 						!metadata && field?.richText,
 						depth + 1,
 						grammarChecked || metadata,
+						column,
 					);
 					node.data[key] = built.value;
 					this.adopt(node, key, built.child);
@@ -3098,33 +3159,11 @@ function childLayout(
 			? layout.elements?.[node.order.findIndex((entry) => entry.id === key)]
 			: layout?.element;
 }
-/** Under a root field, the places of what is locked and of the tuples. */
-function fixedShape(root: PulseLayout | undefined, key: string): string {
-	const found: string[] = [];
-	const path: PulseLayout[] = [];
-	const visit = (layout: PulseLayout | undefined, at: string): void => {
-		if (!layout || path.includes(layout)) return;
-		if (layout.constant || layout.frozen) return void found.push(`${at}!`);
-		if (layout.kind === "tuple") found.push(`${at}#`);
-		path.push(layout);
-		for (const child of layout.fields)
-			visit(child.layout, `${at}/${JSON.stringify(child.key)}`);
-		visit(layout.element, `${at}/*`);
-		visit(layout.value, at);
-		for (const [index, child] of (layout.elements ?? []).entries())
-			visit(child, `${at}/${index}`);
-		for (const [tag, child] of layout.variants ?? [])
-			visit(child, `${at}/${JSON.stringify(tag)}`);
-		path.pop();
-	};
-	visit(root?.fieldsByKey.get(key)?.layout, "");
-	return found.sort().join();
-}
 /**
  * The layout of a node in `to`, its place in another schema than the one where
  * it has `layout` at `from`. A union keeps the variant the node was built
- * with, by its position: its tag, or its rank among the variants of its kind.
- * The data may fit another variant by now.
+ * with, by its position: its tag, or its index. The data may fit another
+ * variant by now.
  */
 function sameVariant(
 	from: PulseLayout | undefined,
@@ -3136,19 +3175,17 @@ function sameVariant(
 		from: PulseLayout | undefined,
 		to: PulseLayout | undefined,
 	): PulseLayout | undefined => {
+		// A value may have become optional, or be read by who had it required.
+		if (from?.kind === "optional") from = from.value;
+		if (to?.kind === "optional") to = to.value;
 		if (!from || !to || from.kind !== to.kind) return;
 		if (from === layout) return to;
 		const pairs =
-			from.kind === "optional"
-				? [[from.value, to.value]]
-				: from.kind === "union"
-					? [...from.variants!].map(([tag, v]) => [v, to.variants?.get(tag)])
-					: from.kind === "untaggedUnion"
-						? from.elements!.map((v) => [
-								v,
-								alike(to.elements, v)[alike(from.elements, v).indexOf(v)],
-							])
-						: [];
+			from.kind === "union"
+				? [...from.variants!].map(([tag, v]) => [v, to.variants?.get(tag)])
+				: from.kind === "untaggedUnion"
+					? from.elements!.map((v, i) => [v, to.elements?.[i]])
+					: [];
 		for (const [inner, other] of pairs) {
 			const found = walk(inner, other);
 			if (found) return found;
@@ -3156,12 +3193,12 @@ function sameVariant(
 		return;
 	};
 	return (
+		// What already has a layout of the place keeps it.
+		walk(to, to) ??
 		walk(from, to) ??
 		resolveLayout(to, node.kind === "text" ? node.data.join("") : node.data)
 	);
 }
-const alike = (all: readonly PulseLayout[] | undefined, v: PulseLayout) =>
-	(all ?? []).filter((other) => other.kind === v.kind);
 export function resolveLayout(
 	layout: PulseLayout | undefined,
 	value: unknown,

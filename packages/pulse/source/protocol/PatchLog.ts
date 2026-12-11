@@ -137,6 +137,7 @@ const lastOf = (row: PulsePatchRow): LastValue | undefined => {
 	if (entry)
 		return entry.run.last
 			? {
+					schema: entry.run.schema,
 					lamport: entry.run.lamport + entry.offset,
 					target: entry.run.target,
 					field: entry.run.field,
@@ -834,8 +835,11 @@ export class PatchLog {
 		if (this.isHistoryRow(row)) return;
 		const last = lastOf(row);
 		if (!last) return;
-		let fields = this.registers.get(last.target);
-		if (!fields) this.registers.set(last.target, (fields = new Map()));
+		// A Pulsify 20 writer could mark a rebuilt register as last-value.
+		// Only within one schema does stamp order alone decide its winner.
+		const target = last.schema.startsWith("m") ? last.schema + last.target : last.target;
+		let fields = this.registers.get(target);
+		if (!fields) this.registers.set(target, (fields = new Map()));
 		const held = fields.get(last.field);
 		if (held?.sid === row.sid && held.clock === row.clock) return;
 		// Last writer wins, by Lamport time then actor: the same order as the

@@ -94,7 +94,7 @@ test("a deleted root optional uses the shape-preserving snapshot fallback", () =
 	}
 });
 
-test("compiled snapshots retain stored nested fields retired by a schema migration", () => {
+test("compiled snapshots omit retired members of a rebuilt root field", () => {
 	const builder = definePulse(
 		"SnapshotRetired",
 		object({ profile: object({ retained: "string", retired: "string" }) }),
@@ -104,8 +104,7 @@ test("compiled snapshots retain stored nested fields retired by a schema migrati
 		profile: { retained: string };
 	};
 	const definition = builder
-		// Older migrators can leave retired storage fields in place. Exercise
-		// that runtime history even though the current type API asks for profile.
+		// Even an empty callback rebuilds the profile when it loses a member.
 		.migrate<Latest>(() => ({}) as never)
 		.schema(object({ profile: object({ retained: "string" }) }))
 		.materialize();
@@ -118,7 +117,9 @@ test("compiled snapshots retain stored nested fields retired by a schema migrati
 	try {
 		getPulseMeta(pulse).applyRows(getPulseMeta(old).log.missing([]));
 		expect(pulse.version).toBe(2);
-		expect(getPulseMeta(pulse).model.view().profile.retired).toBe("Historical");
+		expect(getPulseMeta(pulse).model.view().profile).toStrictEqual({
+			retained: "Keep",
+		});
 		const clone = spyOn(getPulseMeta(pulse).model.root!.layout!, "snapshot");
 		try {
 			const snapshot = snapshotPulse(pulse);
@@ -126,7 +127,7 @@ test("compiled snapshots retain stored nested fields retired by a schema migrati
 			expect(snapshot).toStrictEqual(
 				structuredClone(getPulseMeta(pulse).model.view()),
 			);
-			expect(Reflect.get(snapshot["profile"], "retired")).toBe("Historical");
+			expect(Object.hasOwn(snapshot["profile"], "retired")).toBe(false);
 		} finally {
 			clone.mockRestore();
 		}

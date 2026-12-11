@@ -1319,10 +1319,10 @@ describe("pulsify 21 fix round 3", () => {
 
 	test("I4: a union keeps the variant its node was built with", () => {
 		const of = (item: any) => object({ list: array(item) });
-		const lists: any[] = ["float64", of("string"), of("float64")];
-		// V2 puts a variant of another kind first, and makes `w` optional: its
+		const lists: any[] = [of("string"), of("float64"), "float64"];
+		// V2 appends a variant, and makes `w` optional: its
 		// place in V2 is not a layout a node can have.
-		const us = [1, 0].map((at) => codec.optional(union(lists.slice(at))));
+		const us = [2, 3].map((end) => codec.optional(union(lists.slice(0, end))));
 		const ws = [n(), codec.optional(n())];
 		const doc = (v: number) => object({ u: us[v]!, w: ws[v]! });
 		chain("hu", [0, 1].map(doc), (old, pool) => {
@@ -1491,17 +1491,16 @@ describe("pulsify 21 fix round 3", () => {
 	});
 
 	test("F2: a row whose author has no layout for its target is kept", () => {
-		const boxes = [{ sub: n() }, {}, { x: extra }];
-		const doc = (box: any) => object({ box: object(box) });
-		chain("f2k", boxes.map(doc), (p1, p2, p3) => {
-			const hub = p1.seed({ box: { sub: { n: 0 } } }, 65536);
+		const docs = [object({ box: n() }), object({}), object({ x: extra })];
+		chain("f2k", docs, (p1, p2, p3) => {
+			const hub = p1.seed({ box: { n: 0 } }, 65536);
 			const [a, r, cold] = [p2.empty(65537), p3.empty(65538), p3.empty(65539)];
 			applyPulseUpdates(a, rows(hub));
 			applyPulseUpdates(r, rows(a));
-			// V2 retired `sub` and kept its data: a V2 row writes into it.
+			// V2 retired `box` and kept its data: a V2 row writes into it.
 			const { model, mutate } = getPulseMeta(a);
-			const sub = model.root!.child("box")!.child("sub")!;
-			mutate([v21.writeOp(sub.id, model.field(sub, "n"), 5)]);
+			const box = model.root!.child("box")!;
+			mutate([v21.writeOp(box.id, model.field(box, "n"), 5)]);
 			sync(r, a, undefined, 1);
 			// A state copy holds the rows that are history: both of the author's.
 			sync(cold, r, [], 7);

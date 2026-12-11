@@ -96,16 +96,14 @@ function timeline(
 			"This pulse holds a state without its history: call recoverPulseHistory first",
 		);
 	// A field's replay skips the rows without history: what they made is
-	// absent there, like a dead node.
-	if (fieldOnly && log.hasStateCoverage)
+	// absent there, like a dead node. A state brings no other row, and a
+	// journal drops them at its own pace: every replica replays the same.
+	if (fieldOnly)
 		for (const [sid, clock] of log.vector) model.stateCoverage.set(sid, clock);
 	// The journal also holds rows that wait for what they depend on: they
 	// are no part of the document yet.
 	const applied = new Map(log.vector);
-	const rows =
-		fieldOnly && log.hasStateCoverage
-			? log.borrowHistoryRows()
-			: log.borrowMissing([], fieldOnly);
+	const rows = fieldOnly ? log.borrowHistoryRows() : log.borrowMissing([]);
 	return orderRows(
 		rows.filter((row) => row.clock < (applied.get(row.sid) ?? 0)),
 		model,
@@ -226,6 +224,16 @@ export function getPulseHistory(
 		last: unknown,
 		written = false;
 	for (const step of timeline(meta, model, true)) {
+		// Only the requested field has a complete sequence history. A mixed
+		// transaction may address a sibling whose anchors were never kept.
+		// In this replay those subtrees are dead, with the usual serial rules.
+		for (const op of step.patch.ops) {
+			if (!("target" in op)) continue;
+			let node = model.index.get(op.target);
+			while (node?.parent?.parent) node = node.parent;
+			if (node?.parent && node.parentKey !== path[0])
+				model.index.delete(op.target);
+		}
 		replay(model, step);
 		let node: CoreNode | undefined = model.root;
 		for (let i = 0; node && i < path.length - 1; i++)
@@ -269,7 +277,14 @@ export function getPulseHistory(
 		if (keep(step))
 			result.push({
 				...published(step),
-				value: value === undefined ? undefined : layout.snapshot(value),
+				value:
+					value === undefined
+						? undefined
+						: (
+								node?.layout?.fieldsByKey.get(key)?.layout ??
+								node?.layout?.element ??
+								layout
+							).snapshot(value),
 			});
 	}
 	return result;

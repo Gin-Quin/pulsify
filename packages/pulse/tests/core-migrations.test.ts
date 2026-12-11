@@ -988,3 +988,34 @@ describe("versioned typed document migrations", () => {
 		}
 	});
 });
+
+test("skipped steps validate and normalize before the next callback", () => {
+	const v1 = definePulse("Rounded", object({ n: "float64" }));
+	const source = createPulse(v1.materialize(), { n: 1.123456789 }, options(65536));
+	for (const invalid of [false, true]) {
+		let seen: number | undefined;
+		const latest = v1
+			.migrateTo(object({ n: "float32" }), (d) => ({
+				n: invalid ? Number.MAX_VALUE : d.n,
+			}))
+			.migrateTo(object({ n: "float64" }), (d) => ({ n: (seen = d.n) }))
+			.materialize();
+		const target = emptyReplica(latest, source.id, 65537);
+		try {
+			const load = () => apply(target, history(source));
+			if (invalid) {
+				expect(load).toThrow();
+				expect(seen).toBeUndefined();
+				expect(target.version).toBe(1);
+				expect(getPulseMeta(target).model.nextClock).toBe(1);
+			} else {
+				load();
+				expect(seen).toBe(Math.fround(source.n));
+				expect(target.n).toBe(seen!);
+			}
+		} finally {
+			destroyPulse(target);
+		}
+	}
+	destroyPulse(source);
+});

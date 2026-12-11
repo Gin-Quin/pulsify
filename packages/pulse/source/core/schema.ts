@@ -1577,6 +1577,96 @@ function shallowSource(layout: PulseLayout): string {
 }
 
 /** Codec 3 renamed string-keyed maps to records; identities keep the old name. */
+/** What a layout is, apart from what it holds. */
+const shape = (layout: PulseLayout): string => {
+	const schema = resolveSchema(layout.schema);
+	return [
+		layout.kind,
+		layout.key?.kind,
+		layout.constant,
+		layout.frozen,
+		layout.richText,
+		layout.plainText,
+		layout.counter,
+		layout.treeRole,
+		layout.tagName,
+		typeof schema === "object" && schema._type === "literal"
+			? typeof schema.value + String(schema.value)
+			: "",
+	].join();
+};
+/**
+ * The rule of a migration: a field is retyped in place only when its new
+ * layout accepts every value of the old one, place for place. An object gains
+ * optional fields, a value becomes optional, a union gains variants at its
+ * end. After anything else the migration rebuilds the field.
+ */
+export function widens(
+	from: PulseLayout | undefined,
+	to: PulseLayout | undefined,
+	seen = new Map<PulseLayout, PulseLayout>(),
+): boolean {
+	if (!from || !to) return !from;
+	if (to.kind === "optional" && from.kind !== "optional")
+		return widens(from, to.value, seen);
+	if (seen.get(from) === to) return true;
+	seen.set(from, to);
+	const { elements = [], variants = [] } = from;
+	return (
+		shape(from) === shape(to) &&
+		(from.kind !== "tuple" || elements.length === to.elements?.length) &&
+		to.fields.every(
+			(field) =>
+				field.layout.kind === "optional" || from.fieldsByKey.has(field.key),
+		) &&
+		from.fields.every((field) =>
+			widens(field.layout, to.fieldsByKey.get(field.key)?.layout, seen),
+		) &&
+		widens(from.element, to.element, seen) &&
+		widens(from.value, to.value, seen) &&
+		elements.every((child, i) => widens(child, to.elements?.[i], seen)) &&
+		[...variants].every(([tag, child]) =>
+			widens(child, to.variants?.get(tag), seen),
+		)
+	);
+}
+/**
+ * The path of a constant that a newer layout holds as a value that can
+ * change. What is frozen can be thawed: its migration rebuilds it.
+ */
+export function unlocked(
+	from: PulseLayout | undefined,
+	to: PulseLayout | undefined,
+	seen = new Set<PulseLayout>(),
+): string | undefined {
+	if (from?.kind === "optional") from = from.value;
+	if (to?.kind === "optional") to = to.value;
+	// A place that changes kind holds something else: nothing is kept there.
+	if (!from || !to || from.frozen || from.kind !== to.kind || seen.has(from))
+		return;
+	if (from.constant) return to.constant ? undefined : "";
+	seen.add(from);
+	const pairs: [string, PulseLayout | undefined, PulseLayout | undefined][] = [
+		...from.fields.map(
+			(field): [string, PulseLayout, PulseLayout | undefined] => [
+				`.${field.key}`,
+				field.layout,
+				to.fieldsByKey.get(field.key)?.layout,
+			],
+		),
+		[".*", from.element, to.element],
+	];
+	for (const [key, child] of from.variants ?? [])
+		pairs.push(["", child, to.variants?.get(key)]);
+	(from.elements ?? []).forEach((child, i) =>
+		pairs.push([from.kind === "tuple" ? `.${i}` : "", child, to.elements?.[i]]),
+	);
+	for (const [key, child, other] of pairs) {
+		const at = unlocked(child, other, seen);
+		if (at !== undefined) return key + at;
+	}
+	return;
+}
 const fingerprintKind = (layout: PulseLayout): string =>
 	layout.kind === "record"
 		? "map"
