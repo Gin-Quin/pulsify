@@ -4,7 +4,11 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gunzipSync } from "node:zlib";
 import { loadCampaign } from "../../../benchmarks/database/dedicated/campaign";
-import type { DatabaseCampaign, TimingRun } from "../src/data/benchmarks";
+import type {
+	DatabaseCampaign,
+	TimingResult,
+	TimingRun,
+} from "../src/data/benchmarks";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const baselines = resolve(root, "benchmarks/baselines");
@@ -18,18 +22,35 @@ const readJSON = async (path: string) => {
 
 // ponytail: the release reference is pinned by file name; point these at the new baselines after a new campaign.
 const timing: Record<string, TimingRun> = {};
-for (const [suite, file] of [["crdt", "core-compact-20261111.json"]]) {
-	const { generatedAt, environment, parameters, results } = await readJSON(
-		resolve(baselines, file),
-	);
+for (const [suite, file] of [["crdt", "crdt-runtimes-20261208.json"]]) {
+	const { generatedAt, defaultRuntime, environment, parameters, results } =
+		await readJSON(resolve(baselines, file));
 	timing[suite] = {
 		path: `benchmarks/baselines/${file}`,
 		generatedAt,
+		defaultRuntime,
 		environment,
 		parameters,
-		results: results.filter(
-			(result: { name: string }) => !result.name.includes("proxy-overhead"),
-		),
+		// Only what the page shows: the full results stay in the baseline file.
+		results: results
+			.filter((result: TimingResult) => !result.name.includes("proxy-overhead"))
+			.map(
+				({
+					name,
+					runtime,
+					scenario,
+					participant,
+					sampleMeanUs,
+					metrics,
+				}: TimingResult) => ({
+					name,
+					runtime,
+					scenario,
+					participant,
+					sampleMeanUs: { median: sampleMeanUs.median },
+					...(metrics ? { metrics } : {}),
+				}),
+			),
 	};
 }
 

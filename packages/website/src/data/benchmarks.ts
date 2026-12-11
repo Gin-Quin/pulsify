@@ -2,6 +2,7 @@ import type { JSX } from "solid-js";
 
 export interface TimingResult {
 	name: string;
+	runtime?: string;
 	scenario?: string;
 	participant?: string;
 	sampleMeanUs: { median: number };
@@ -11,9 +12,12 @@ export interface TimingResult {
 export interface TimingRun {
 	path: string;
 	generatedAt: string;
+	/** The runtime shown first; every result also names its own. */
+	defaultRuntime: string;
 	environment: {
 		cpu: string;
-		runtime: string;
+		/** Runtime id to its version, such as chrome: "Chrome Headless 156.0.8078.4". */
+		runtimes: Record<string, string>;
 		jsonJoy: string;
 		yjs?: string;
 		loro?: string;
@@ -116,6 +120,12 @@ export const engineNames: Record<string, string> = {
 	lmdb: "LMDB",
 };
 
+export const runtimeNames: Record<string, string> = {
+	chrome: "Chrome",
+	node: "Node",
+	bun: "Bun",
+};
+
 export const scenarioNames: Record<string, string> = {
 	create: "Create document",
 	"create+encode": "Create + encode",
@@ -123,12 +133,20 @@ export const scenarioNames: Record<string, string> = {
 	"export-repeat": "Repeated export",
 	"read-count": "Read cached field",
 	mutate: "Commit scalar edit",
+	"batch-mutate": "Batched scalar edits",
 	"list-append": "Append editable object",
+	"batch-append": "Batched appends",
 	"edit+encode": "Edit + encode",
 	"delta-roundtrip": "Incremental round trip",
+	"initial-load": "Load only",
 	"initial-load+materialize": "Load + materialize",
 	"offline-merge": "Two-peer offline merge",
 	"upstream-map-conflict": "Concurrent map conflict",
+	"upstream-map-conflict-batch": "Concurrent map conflict, batch import",
+	"aged-session": "Long merge-heavy session",
+	"aged-encode": "Export an aged document",
+	"aged-load+materialize": "Open an aged document",
+	"aged-catch-up": "Catch up after an absence",
 	write_full: "Write full document",
 	read_full: "Read full history",
 	write_patch: "Append patch",
@@ -149,16 +167,32 @@ export const scenarioHelp: Record<string, string> = {
 		"Reads one nested number through each library’s API. At a few nanoseconds per read, the differences are mostly noise.",
 	mutate:
 		"Changes one number and commits it locally, on a document that already carries this many edits in its history. Nothing is encoded or sent.",
+	"batch-mutate":
+		"100 number changes committed together, with each library’s grouping API (Yjs transact, one Loro commit). Time per change. Pulsify has no transaction API: each write is its own commit.",
+	"batch-append":
+		"100 editable objects appended and committed together, with each library’s grouping API. Time per append. Pulsify commits each push.",
 	"edit+encode":
 		"Commits one edit, then encodes only that change as an update to send to other peers.",
 	"delta-roundtrip":
 		"One edit travels to a second peer: encode the change, import it on the other side and read the new value. In memory, without a network.",
+	"initial-load":
+		"A new peer imports a full document without reading it back. Compare with load + materialize to see what turning it into JSON costs.",
 	"initial-load+materialize":
 		"A new peer imports a full document and turns it into a plain JSON value. This is what opening a document costs.",
 	"offline-merge":
 		"Two peers each make 100 edits while disconnected, then exchange their changes and merge them.",
 	"upstream-map-conflict":
-		"16 peers change the same key at the same time. One peer imports all 16 updates and resolves the conflict.",
+		"16 peers change the same key at the same time. One peer imports all 16 updates one by one and resolves the conflict.",
+	"upstream-map-conflict-batch":
+		"The same conflict, but the 16 updates are imported in one call (Loro importBatch). json-joy has no batch import.",
+	"aged-session":
+		"8 peers edit a 100-item document offline in 20 rounds of 50 edits each, and merge through a ninth peer after every round: 7,500 edits in total. Times the whole session; bytes are everything exchanged.",
+	"aged-encode":
+		"Exports the document after that session, history included where the engine keeps it. This is what a new peer downloads. The Loro cell also shows a shallow snapshot, without history.",
+	"aged-load+materialize":
+		"A new peer imports the aged document and turns it into a plain JSON value.",
+	"aged-catch-up":
+		"A peer that left halfway through the session comes back: it receives the 3,500 edits it missed in one update, imports them and reads the document.",
 	compact:
 		"Rewrites a document’s stored history into fewer segments, without losing any edit. On a single document nearly every attempt finds the work already done, so this row mostly times that check.",
 	read_delta:
@@ -167,17 +201,21 @@ export const scenarioHelp: Record<string, string> = {
 		"45% patch appends, 25% reads from a version vector, 10% full writes, 10% full reads and 10% compactions.",
 };
 
+const sizeDetails: Record<string, string> = {
+	"100-per-peer": "100 offline edits per peer",
+	"16-peers": "16 concurrent peers",
+	"8-peers": "8 peers, 7,500 edits",
+};
+
 export function scenarioLabel(scenario: string) {
 	const [name, size] = scenario.split("/");
 	return {
 		label: scenarioNames[name] ?? name,
 		detail: size.startsWith("history-")
 			? `${formatCount(Number(size.slice(8)))} prior edits`
-			: size === "100-per-peer"
-				? "100 offline edits per peer"
-				: size === "16-peers"
-					? "16 concurrent peers"
-					: `${formatCount(Number(size))} editable items`,
+			: name.startsWith("batch-")
+				? `${size} per commit · time per edit`
+				: (sizeDetails[size] ?? `${formatCount(Number(size))} editable items`),
 		help: scenarioHelp[name],
 	};
 }

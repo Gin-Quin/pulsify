@@ -9,15 +9,21 @@ const [baseline, current] = await Promise.all([
 ]);
 const sameEnvironment = [
 	"runtime",
+	"runtimes",
 	"codec",
 	"jsonJoy",
 	"yjs",
 	"loro",
 	"loroBackend",
+	"loroBackends",
 	"platform",
 	"arch",
 	"cpu",
-].every((key) => baseline.environment[key] === current.environment[key]);
+].every(
+	(key) =>
+		JSON.stringify(baseline.environment[key]) ===
+		JSON.stringify(current.environment[key]),
+);
 if (
 	baseline.schemaVersion !== current.schemaVersion ||
 	!sameEnvironment ||
@@ -32,7 +38,10 @@ for (const previous of baseline.results) {
 		(result: any) => result.name === previous.name,
 	);
 	if (!next) throw new Error(`Missing benchmark: ${previous.name}`);
-	if (next.iterations !== previous.iterations)
+	if (
+		next.iterations !== previous.iterations ||
+		next.states !== previous.states
+	)
 		throw new Error(`Benchmark iteration counts differ: ${previous.name}`);
 	const noiseFloorUs = previous.name.includes("/create/")
 		? 5

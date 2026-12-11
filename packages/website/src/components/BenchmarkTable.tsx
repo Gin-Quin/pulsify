@@ -32,6 +32,39 @@ export function Info(props: { text: string; fail?: boolean }) {
 	);
 }
 
+/** A row of mutually exclusive options, all visible at once. */
+export function Choice<T extends string | number>(props: {
+	label: string;
+	help?: string;
+	value: T;
+	options: [T, string][];
+	onChange: (value: T) => void;
+}) {
+	return (
+		<fieldset class={styles.choice}>
+			<legend>
+				{props.label}
+				<Show when={props.help}>{(help) => <Info text={help()} />}</Show>
+			</legend>
+			<div>
+				<For each={props.options}>
+					{([value, label]) => (
+						<label>
+							<input
+								type="radio"
+								name={props.label}
+								checked={props.value === value}
+								onChange={() => props.onChange(value)}
+							/>
+							{label}
+						</label>
+					)}
+				</For>
+			</div>
+		</fieldset>
+	);
+}
+
 export function BenchmarkTable(props: {
 	caption: string;
 	unit: string;

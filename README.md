@@ -32,7 +32,7 @@ bun run test:storage        # Actual SQLite storage integration checks
 bun run test:database:rust  # Native SQLite, RocksDB and LMDB contract tests
 bun run test:rocksdb        # Rust RocksDB store: parity with the SQLite store, real documents
 bun run bench                 # Reproducible performance report
-bun run bench:crdt            # Pulsify / native json-joy / Yjs / Loro, including proxy overhead
+bun run bench:crdt            # Pulsify / native json-joy / Yjs / Loro in Chrome Headless, Node and Bun
 bun run bench:database        # Native Rust load: PostgreSQL / SQLite + compatible engines, in Docker
 bun run dev                   # Two-tab WebSocket example at http://127.0.0.1:3000
 ```

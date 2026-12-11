@@ -1,5 +1,5 @@
-import { createMemo, createSignal, For, Show } from "solid-js";
-import { BenchmarkTable, Info } from "./BenchmarkTable";
+import { createMemo, createSignal } from "solid-js";
+import { BenchmarkTable, Choice } from "./BenchmarkTable";
 import { SourceLink } from "./BenchmarkTimings";
 import {
 	engineNames,
@@ -62,39 +62,6 @@ const metrics = {
 	},
 } as const;
 type Metric = keyof typeof metrics;
-
-/** A row of mutually exclusive options, all visible at once. */
-function Choice<T extends string | number>(props: {
-	label: string;
-	help?: string;
-	value: T;
-	options: [T, string][];
-	onChange: (value: T) => void;
-}) {
-	return (
-		<fieldset class={styles.choice}>
-			<legend>
-				{props.label}
-				<Show when={props.help}>{(help) => <Info text={help()} />}</Show>
-			</legend>
-			<div>
-				<For each={props.options}>
-					{([value, label]) => (
-						<label>
-							<input
-								type="radio"
-								name={props.label}
-								checked={props.value === value}
-								onChange={() => props.onChange(value)}
-							/>
-							{label}
-						</label>
-					)}
-				</For>
-			</div>
-		</fieldset>
-	);
-}
 
 const unique = (values: number[]) => [...new Set(values)].sort((a, b) => a - b);
 const coreCounts = unique(allRuns.map((r) => r.cores));

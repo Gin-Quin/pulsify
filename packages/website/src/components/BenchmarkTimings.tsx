@@ -1,13 +1,16 @@
-import { For } from "solid-js";
-import { BenchmarkTable } from "./BenchmarkTable";
+import { createSignal, For } from "solid-js";
+import { BenchmarkTable, Choice } from "./BenchmarkTable";
 import { GITHUB_URL } from "./links";
 import {
 	engineNames,
 	formatCount,
+	formatScore,
 	rankScore,
+	runtimeNames,
 	scenarioLabel,
 	type ComparisonColumn,
 	type ComparisonRow,
+	type TimingResult,
 	type TimingRun,
 } from "~/data/benchmarks";
 import results from "~/data/generated/timing-results.json";
@@ -16,6 +19,9 @@ import styles from "./Benchmarks.module.css";
 const { crdt } = results as { crdt: TimingRun };
 const scenarios = [...new Set(crdt.results.map((r) => r.scenario!))];
 const env = crdt.environment;
+const runtimes = Object.keys(env.runtimes);
+const byRuntime = (runtime: string) =>
+	crdt.results.filter((r) => r.runtime === runtime);
 const versions: Record<string, string> = {
 	pulsify: "Native hybrid v3",
 	"json-joy": env.jsonJoy,
@@ -31,33 +37,47 @@ const engines: ComparisonColumn[] = [
 	"loro",
 ].map((id) => ({ id, label: engineNames[id], detail: versions[id] }));
 
-function rows(type: "time" | "bytes"): ComparisonRow[] {
+function rows(
+	type: "time" | "bytes",
+	runtime = crdt.defaultRuntime,
+): ComparisonRow[] {
+	const read = (r: TimingResult) =>
+		type === "bytes" ? r.metrics?.bytes : r.sampleMeanUs.median;
 	return scenarios.flatMap((scenario) => {
-		const measurements = crdt.results.filter((r) => r.scenario === scenario);
+		const measurements = byRuntime(runtime).filter(
+			(r) => r.scenario === scenario,
+		);
 		if (
 			type === "bytes" &&
 			!measurements.some((r) => r.metrics?.bytes !== undefined)
 		)
 			return [];
+		// The shallow Loro snapshot is a variant of the Loro column, not an engine of its own.
+		const shallow = measurements.find((r) => r.participant === "loro-shallow");
 		return [
 			{
 				id: scenario,
 				...scenarioLabel(scenario),
 				values: Object.fromEntries(
-					measurements.map((r) => [
-						r.participant!,
-						{
-							value:
-								type === "bytes" ? r.metrics?.bytes : r.sampleMeanUs.median,
-						},
-					]),
+					measurements
+						.filter((r) => r !== shallow)
+						.map((r) => [
+							r.participant!,
+							{
+								value: read(r),
+								detail:
+									shallow && r.participant === "loro"
+										? `Shallow: ${formatScore(read(shallow)!)}`
+										: undefined,
+							},
+						]),
 				),
 			},
 		];
 	});
 }
 
-/** How many rows Pulsify wins outright, out of how many. */
+/** How many rows Pulsify wins outright, out of how many, in the default runtime. */
 function wins(type: "time" | "bytes") {
 	const all = rows(type);
 	return {
@@ -74,7 +94,7 @@ function wins(type: "time" | "bytes") {
 
 /** One representative scenario, drawn as bars: Pulsify highlighted, every value labelled. */
 function HeroChart() {
-	const bars = crdt.results
+	const bars = byRuntime(crdt.defaultRuntime)
 		.filter((r) => r.scenario === "initial-load+materialize/1000")
 		.map((r) => ({ id: r.participant!, value: r.sampleMeanUs.median }))
 		.sort((a, b) => a.value - b.value);
@@ -132,7 +152,7 @@ export function BenchmarkHero() {
 					</div>
 				</dl>
 				<p class={styles.environment}>
-					{env.cpu} · {env.runtime.replace("bun-", "Bun ")} ·{" "}
+					{env.cpu} · {env.runtimes[crdt.defaultRuntime]} ·{" "}
 					{crdt.parameters.warmup} warmups + {crdt.parameters.samples} samples ·{" "}
 					{new Date(crdt.generatedAt).toLocaleDateString("en-US", {
 						dateStyle: "long",
@@ -159,6 +179,7 @@ export function SourceLink(props: { path: string; children?: string }) {
 }
 
 export function CrdtBenchmarks() {
+	const [runtime, setRuntime] = createSignal(crdt.defaultRuntime);
 	return (
 		<section id="crdt" class={styles.section} aria-labelledby="crdt-title">
 			<div class={styles.sectionHead}>
@@ -167,19 +188,29 @@ export function CrdtBenchmarks() {
 			</div>
 			<p class={styles.lead}>
 				The same editable document in every engine: a string, a nested map and a
-				list of editable objects. Median time per operation.
+				list of editable objects. Median time per operation, in three JavaScript
+				runtimes.
 			</p>
+			<div class={styles.toolbar}>
+				<Choice
+					label="Runtime"
+					help="Where the same benchmark code runs. Chrome and Node use V8; Bun uses JavaScriptCore, like Safari. Engines rank differently in each: the WebAssembly boundary, the garbage collector and the JIT all differ."
+					value={runtime()}
+					onChange={setRuntime}
+					options={runtimes.map((id) => [id, runtimeNames[id] ?? id])}
+				/>
+			</div>
 			<BenchmarkTable
 				caption="Operation time"
 				unit="µs/op"
 				columns={engines}
-				rows={rows("time")}
+				rows={rows("time", runtime())}
 			/>
 			<BenchmarkTable
 				caption="Payload size"
 				unit="bytes/op"
 				columns={engines}
-				rows={rows("bytes")}
+				rows={rows("bytes", runtime())}
 			/>
 		</section>
 	);

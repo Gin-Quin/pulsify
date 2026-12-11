@@ -73,6 +73,12 @@ export default function Benchmarks() {
 								the timed work.
 							</li>
 							<li>
+								The same bundled code runs in Chrome Headless, shown by default,
+								then in Node and Bun. The Chrome page is cross-origin isolated
+								for a 5 µs timer, and every sample lasts about a millisecond or
+								more.
+							</li>
+							<li>
 								CRDT scores are medians of per-sample averages. Differences
 								below 1 µs can be noise.
 							</li>
@@ -94,7 +100,7 @@ export default function Benchmarks() {
 						</ul>
 						<CodeBlock
 							title="Reproduce from the repository root"
-							code={`bun run bench:crdt  # CRDT engines\n# Databases, on a dedicated Ubuntu server\nsudo sh benchmarks/database/dedicated/setup.sh /dev/nvme1n1\nsh benchmarks/database/dedicated/campaign.sh postgres`}
+							code={`bun run bench:crdt  # CRDT engines in Chrome Headless, Node and Bun\n# Databases, on a dedicated Ubuntu server\nsudo sh benchmarks/database/dedicated/setup.sh /dev/nvme1n1\nsh benchmarks/database/dedicated/campaign.sh postgres`}
 						/>
 					</section>
 				</div>

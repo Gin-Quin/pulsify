@@ -398,7 +398,7 @@ const seriesLabel: Record<Series, string> = {
 	loro: "Loro",
 };
 
-// Medians in µs/op from benchmarks/CRDT-COMPARISON.md (Apple M4, Bun 1.4.4).
+// Medians in µs/op from benchmarks/CRDT-COMPARISON.md (Apple M4, Chrome Headless 156).
 const benchmarks: {
 	title: string;
 	detail: string;
@@ -409,25 +409,25 @@ const benchmarks: {
 		title: "Create and encode",
 		detail: "1,000-item document, first export",
 		unit: "µs",
-		values: { pulsify: 318.83, yjs: 505.6, loro: 4741.62 },
+		values: { pulsify: 842.5, yjs: 1170, loro: 5135 },
 	},
 	{
 		title: "Initial load",
 		detail: "Import 1,000 items and materialize a JSON view",
 		unit: "µs",
-		values: { pulsify: 367.44, yjs: 547.02, loro: 1624.77 },
+		values: { pulsify: 846.25, yjs: 1102.5, loro: 2311.25 },
 	},
 	{
 		title: "Delta round trip",
 		detail: "Edit, encode delta, import on a peer, read",
 		unit: "µs",
-		values: { pulsify: 12.42, yjs: 26.67, loro: 47.15 },
+		values: { pulsify: 14, yjs: 35.94, loro: 31.06 },
 	},
 	{
 		title: "Single mutation",
 		detail: "One field write after 5,000 edits of history",
 		unit: "µs",
-		values: { pulsify: 0.16, yjs: 0.93, loro: 1.26 },
+		values: { pulsify: 0.3, yjs: 1.2, loro: 1.17 },
 	},
 	{
 		title: "Encoded size",
@@ -495,11 +495,11 @@ export function Benchmarks() {
 				<Card class={`${styles.bench} ${styles.benchNote}`}>
 					<h3 class={styles.benchTitle}>How we measured</h3>
 					<p class={styles.benchDetail}>
-						Apple M4, Bun 1.4.4, Yjs 13.6.33 (V2 encoding), Loro 1.17.1 (WASM).
-						Medians of 25 samples after warm-up, shuffled order, forced GC
-						outside timing. Yjs still wins the two-peer offline merge scenario.
-						Explore every number, json-joy, payload sizes and database results
-						on the benchmarks page.
+						Apple M4, Chrome Headless 156, Yjs 13.6.33 (V2 encoding), Loro
+						1.17.1 (WASM). Medians of 25 samples after warm-up, shuffled order,
+						forced GC outside timing. json-joy still wins the two-peer offline
+						merge scenario. Explore every number, Node and Bun, json-joy,
+						payload sizes and database results on the benchmarks page.
 					</p>
 					<Button href="/benchmarks" variant="outline" icon="arrow">
 						Full results and method

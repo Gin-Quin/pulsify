@@ -65,8 +65,8 @@ export default function Why() {
 			<p>
 				Local writes keep native patches and are encoded once, only when a peer
 				needs them. On a 1,000-item document, Pulsify creates and encodes in
-				about 60% of Yjs's time and 7% of Loro's, and single edits are several
-				times faster. <a href="/benchmarks">Full benchmark →</a>
+				about 70% of Yjs's time and a sixth of Loro's, and single edits are
+				several times faster. <a href="/benchmarks">Full benchmark →</a>
 			</p>
 
 			<h2>Everything else</h2>

@@ -36,8 +36,10 @@ export default function CrdtBenchmarksComparison() {
 
 			<h2>Test setup and methodology</h2>
 			<p>
-				Every number below comes from the same benchmark run displayed on our{" "}
-				<a href="/benchmarks">live benchmarks page</a>:
+				Every number below comes from our November 11, 2026 run, archived in the
+				repository. Since then, the{" "}
+				<a href="/benchmarks">live benchmarks page</a> has added Chrome Headless
+				and Node runs and new scenarios. The setup of this run:
 			</p>
 			<ul>
 				<li>

@@ -3,7 +3,16 @@ import { array, object } from "@gin-quin/codec";
 import { LoroDoc, LoroList, LoroMap, type VersionVector } from "loro-crdt";
 import { Model, s } from "json-joy/lib/json-crdt/index.js";
 import { Delta } from "json-joy/lib/json-crdt/delta/Delta.js";
-import type { IClockVector } from "json-joy/lib/json-crdt-patch/clock/index.js";
+import { Log } from "json-joy/lib/json-crdt/log/Log.js";
+import { LogEncoder } from "json-joy/lib/json-crdt/log/codec/LogEncoder.js";
+import { LogDecoder } from "json-joy/lib/json-crdt/log/codec/LogDecoder.js";
+import { logEncoderOpts } from "json-joy/lib/json-crdt/log/codec/logEncoderOpts.js";
+import { logDecoderOpts } from "json-joy/lib/json-crdt/log/codec/logDecoderOpts.js";
+import { Patch } from "json-joy/lib/json-crdt-patch/index.js";
+import {
+	ts,
+	type IClockVector,
+} from "json-joy/lib/json-crdt-patch/clock/index.js";
 import {
 	createPulse,
 	createPulseScope,
@@ -14,6 +23,7 @@ import {
 	exportPulseUpdates,
 	applyPulseUpdates,
 	SUPPORTED_PROTOCOL_VERSIONS,
+	versioned,
 	type Pulse,
 	type PulseProperties,
 } from "../packages/pulse/source/index.js";
@@ -33,13 +43,16 @@ export type Data = PulseProperties<"Comparison"> & {
 // Compile once outside sample timing, as the legacy Definition was. The data
 // shape and editable containers are unchanged; only Pulsify's schema knowledge
 // is now supplied explicitly, as required by its native engine API.
-const Definition = definePulse(
-	"Comparison",
-	object({
-		title: "string",
-		nested: object({ count: "float64" }),
-		items: array(object({ value: "float64", label: "string" })),
-	}),
+const shape = object({
+	title: "string",
+	nested: object({ count: "float64" }),
+	items: array(object({ value: "float64", label: "string" })),
+});
+const Definition = definePulse("Comparison", shape).materialize();
+/** The same document keeping every write in its history. */
+const VersionedDefinition = definePulse(
+	"VersionedComparison",
+	versioned(shape),
 ).materialize();
 export const fixture = (size: number): Data => ({
 	id: "comparison",
@@ -73,57 +86,83 @@ export interface Replica {
 	readCount(): number;
 	setCount(value: number): void;
 	setTitle(value: string): void;
+	setItemValue(index: number, value: number): void;
 	append(item: Item): void;
-	removeFirst(): void;
+	remove(index: number): void;
+	itemCount(): number;
+	/** Run several edits as one commit, with the library's own grouping API. */
+	transaction(edits: () => void): void;
 	snapshot(): Data;
+	/** The document as it was at a checkpoint, rebuilt from the history the replica holds. */
+	snapshotAt(version: Checkpoint): Data;
 	checkpoint(): Checkpoint;
 	exportSince(version: Checkpoint): Packet;
 	exportFull(): Packet;
 	importDelta(bytes: Packet): void;
+	/** Import several updates at once, with the library's batch import where it has one. */
+	importDeltas(updates: Packet[]): void;
 	importFull(bytes: Packet): void;
 	dispose(): void;
 }
+/**
+ * direct: Pulsify bypassing its proxies. v1: Yjs V1 encoding.
+ * shallow: Loro full exports as shallow snapshots, without history.
+ * versioned: Pulsify with a `versioned()` document, json-joy with a patch `Log`
+ * synced by patches; both keep their whole history, as Loro always does.
+ */
+export type Variant = "direct" | "v1" | "shallow" | "versioned";
+const noHistory = (): never => {
+	throw new Error("This replica keeps no history");
+};
 
 export function createReplica(
 	engine: Engine,
 	data?: Data,
 	actor = 65536,
-	directPulse = false,
-	yjsV1 = false,
+	variant?: Variant,
 ): Replica {
 	switch (engine) {
 		case "pulsify":
-			return pulseReplica(data, actor, directPulse);
+			return pulseReplica(
+				data,
+				actor,
+				variant === "direct",
+				variant === "versioned",
+			);
 		case "json-joy":
-			return nativeReplica(data, actor);
+			return nativeReplica(data, actor, variant === "versioned");
 		case "yjs":
-			return yReplica(data, actor, yjsV1);
+			return yReplica(data, actor, variant === "v1");
 		case "loro":
-			return loroReplica(data, actor);
+			return loroReplica(data, actor, variant === "shallow");
 	}
 }
 function pulseReplica(
 	data: Data | undefined,
 	actor: number,
 	direct: boolean,
+	history: boolean,
 ): Replica {
+	const definition = history ? VersionedDefinition : Definition;
 	const options = {
 		...defaultPulseOptions,
 		scope: createPulseScope(),
 		sessionId: actor,
 	};
-	const pulse: Pulse<Data> = data
-		? createPulse(
-				Definition,
-				{
-					id: data.id,
-					title: data.title,
-					nested: data.nested,
-					items: data.items,
-				},
-				options,
-			)
-		: (createRuntime(Definition, "comparison", options) as Pulse<Data>);
+	const pulse = (
+		data
+			? createPulse(
+					definition,
+					{
+						id: data.id,
+						title: data.title,
+						nested: data.nested,
+						items: data.items,
+					},
+					options,
+				)
+			: createRuntime(definition, "comparison", options)
+	) as Pulse<Data>;
 	const meta = getPulseMeta(pulse);
 	// These caches are resolved outside timed loops by the benchmark runner.
 	let nested: Pulse<Data>["nested"] | undefined;
@@ -150,14 +189,29 @@ function pulseReplica(
 		setTitle(value) {
 			pulse.title = value;
 		},
+		setItemValue(index, value) {
+			pulse.items[index]!.value = value;
+		},
 		append(value) {
 			pulse.items.push(value);
 		},
-		removeFirst() {
-			pulse.items.splice(0, 1);
+		remove(index) {
+			pulse.items.splice(index, 1);
+		},
+		itemCount() {
+			return pulse.items.length;
+		},
+		transaction(edits) {
+			// ponytail: Pulsify has no transaction API; each write commits on its own.
+			edits();
 		},
 		snapshot() {
 			return snapshotPulse(pulse) as Data;
+		},
+		snapshotAt(version) {
+			return snapshotPulse(pulse, {
+				at: from<PulseVersionVector>("pulsify", version),
+			}) as Data;
 		},
 		checkpoint() {
 			return checkpoint("pulsify", meta.log.vector);
@@ -169,21 +223,45 @@ function pulseReplica(
 			return encode([]);
 		},
 		importDelta: apply,
+		importDeltas(updates) {
+			applyPulseUpdates(
+				pulse,
+				updates.flatMap((update) => update.frames),
+			);
+		},
 		importFull: apply,
 		dispose() {
 			destroyPulse(pulse);
 		},
 	};
 }
-function nativeReplica(data: Data | undefined, actor: number): Replica {
-	let model: Model = data
+const logEncoder = new LogEncoder(logEncoderOpts);
+const logDecoder = new LogDecoder(logDecoderOpts);
+/** Whether a vector has seen every operation of a patch. */
+const covers = (vector: IClockVector, patch: Patch) => {
+	const id = patch.getId()!;
+	return vector.has(ts(id.sid, id.time + patch.span() - 1));
+};
+/**
+ * json-joy, either syncing by state deltas without history or, with `history`,
+ * keeping a patch `Log` and syncing by patches so that remote edits enter it.
+ */
+function nativeReplica(
+	data: Data | undefined,
+	actor: number,
+	history: boolean,
+): Replica {
+	const created = data
 		? Model.create(toNodeBuilder(data), actor)
 		: Model.create(undefined, actor);
+	let log = history ? Log.fromNewModel(created) : undefined;
+	let model: Model = log?.end ?? created;
 	model.api.flush();
 	let nested: ReturnType<typeof model.api.obj> | undefined;
 	const getNested = () => (nested ??= model.api.obj(["nested"]));
+	let batching = false;
 	const flush = () => {
-		model.api.flush();
+		if (!batching) model.api.flush();
 	};
 	return {
 		engine: "json-joy",
@@ -198,38 +276,91 @@ function nativeReplica(data: Data | undefined, actor: number): Replica {
 			model.api.obj().set({ title: toNodeBuilder(value) });
 			flush();
 		},
+		setItemValue(index, value) {
+			model.api.obj(["items", index]).set({ value: s.con(value) });
+			flush();
+		},
 		append(value) {
 			model.api.arr(["items"]).push(toNodeBuilder(value));
 			flush();
 		},
-		removeFirst() {
-			const list = model.api.arr(["items"]);
-			if (list.length()) list.del(0, 1);
+		remove(index) {
+			model.api.arr(["items"]).del(index, 1);
+			flush();
+		},
+		itemCount() {
+			return model.api.arr(["items"]).length();
+		},
+		transaction(edits) {
+			batching = true;
+			try {
+				edits();
+			} finally {
+				batching = false;
+			}
 			flush();
 		},
 		snapshot() {
 			return structuredClone(model.view()) as Data;
 		},
+		snapshotAt(version) {
+			if (!log) return noHistory();
+			const vector = from<IClockVector>("json-joy", version);
+			const past = log.start().clone();
+			log.patches.forEach(({ v }) => {
+				if (covers(vector, v)) past.applyPatch(v);
+			});
+			return past.view() as Data;
+		},
 		checkpoint() {
 			return checkpoint("json-joy", model.clock.clone());
 		},
 		exportSince(version) {
-			return packet([
-				model.delta(from<IClockVector>("json-joy", version)).toBinary(),
-			]);
+			const vector = from<IClockVector>("json-joy", version);
+			if (!log) return packet([model.delta(vector).toBinary()]);
+			const frames: Uint8Array[] = [];
+			log.patches.forEach(({ v }) => {
+				if (!covers(vector, v)) frames.push(v.toBinary());
+			});
+			return packet(frames);
 		},
 		exportFull() {
-			return packet([model.toBinary()]);
+			return packet([
+				log
+					? logEncoder.encode(log, {
+							format: "seq.cbor",
+							model: "binary",
+							history: "binary",
+							noView: true,
+						})
+					: model.toBinary(),
+			]);
 		},
 		importDelta(bytes) {
-			for (const frame of bytes.frames) model.applyDelta(Delta.from(frame));
+			for (const frame of bytes.frames)
+				if (log) model.applyPatch(Patch.fromBinary(frame));
+				else model.applyDelta(Delta.from(frame));
+		},
+		importDeltas(updates) {
+			// json-joy has no batch import.
+			for (const update of updates) this.importDelta(update);
 		},
 		importFull(bytes) {
 			if (bytes.frames.length !== 1) throw new Error("Expected one snapshot");
-			model = Model.load(bytes.frames[0]!, actor);
+			if (log) {
+				log.destroy();
+				log = logDecoder.decode(bytes.frames[0]!, {
+					format: "seq.cbor",
+					history: true,
+				}).history!;
+				model = log.end;
+				model.setSid(actor);
+			} else model = Model.load(bytes.frames[0]!, actor);
 			nested = undefined;
 		},
-		dispose() {},
+		dispose() {
+			log?.destroy();
+		},
 	};
 }
 function yReplica(data: Data | undefined, actor: number, v1: boolean): Replica {
@@ -267,15 +398,25 @@ function yReplica(data: Data | undefined, actor: number, v1: boolean): Replica {
 		setTitle(value) {
 			root.set("title", value);
 		},
+		setItemValue(index, value) {
+			list().get(index).set("value", value);
+		},
 		append(value) {
 			list().push([new Y.Map<unknown>(Object.entries(value))]);
 		},
-		removeFirst() {
-			if (list().length) list().delete(0, 1);
+		remove(index) {
+			list().delete(index, 1);
+		},
+		itemCount() {
+			return list().length;
+		},
+		transaction(edits) {
+			doc.transact(edits);
 		},
 		snapshot() {
 			return root.toJSON() as Data;
 		},
+		snapshotAt: noHistory,
 		checkpoint() {
 			return checkpoint("yjs", Y.encodeStateVector(doc));
 		},
@@ -288,6 +429,12 @@ function yReplica(data: Data | undefined, actor: number, v1: boolean): Replica {
 		importDelta(bytes) {
 			for (const frame of bytes.frames) apply(doc, frame);
 		},
+		importDeltas(updates) {
+			// Yjs has no batch import; one transaction groups the updates.
+			doc.transact(() => {
+				for (const update of updates) this.importDelta(update);
+			});
+		},
 		importFull(bytes) {
 			for (const frame of bytes.frames) apply(doc, frame);
 			nested = undefined;
@@ -297,7 +444,11 @@ function yReplica(data: Data | undefined, actor: number, v1: boolean): Replica {
 		},
 	};
 }
-function loroReplica(data: Data | undefined, actor: number): Replica {
+function loroReplica(
+	data: Data | undefined,
+	actor: number,
+	shallow: boolean,
+): Replica {
 	const doc = new LoroDoc();
 	doc.setPeerId(actor);
 	const root = doc.getMap("root");
@@ -330,6 +481,10 @@ function loroReplica(data: Data | undefined, actor: number): Replica {
 		item.set("label", value.label);
 		item.free();
 	}
+	let batching = false;
+	const commit = () => {
+		if (!batching) doc.commit();
+	};
 	return {
 		engine: "loro",
 		readCount() {
@@ -337,23 +492,49 @@ function loroReplica(data: Data | undefined, actor: number): Replica {
 		},
 		setCount(value) {
 			getNested().set("count", value);
-			doc.commit();
+			commit();
 		},
 		setTitle(value) {
 			root.set("title", value);
-			doc.commit();
+			commit();
+		},
+		setItemValue(index, value) {
+			const item = getItems().get(index) as LoroMap;
+			item.set("value", value);
+			item.free();
+			commit();
 		},
 		append(value) {
 			append(value);
-			doc.commit();
+			commit();
 		},
-		removeFirst() {
-			const list = getItems();
-			if (list.length) list.delete(0, 1);
-			doc.commit();
+		remove(index) {
+			getItems().delete(index, 1);
+			commit();
+		},
+		itemCount() {
+			return getItems().length;
+		},
+		transaction(edits) {
+			batching = true;
+			try {
+				edits();
+			} finally {
+				batching = false;
+			}
+			commit();
 		},
 		snapshot() {
 			return root.toJSON() as Data;
+		},
+		snapshotAt(version) {
+			if (shallow) return noHistory();
+			doc.checkout(doc.vvToFrontiers(from<VersionVector>("loro", version)));
+			try {
+				return root.toJSON() as Data;
+			} finally {
+				doc.checkoutToLatest();
+			}
 		},
 		checkpoint() {
 			const vv = doc.oplogVersion();
@@ -368,10 +549,19 @@ function loroReplica(data: Data | undefined, actor: number): Replica {
 			]);
 		},
 		exportFull() {
-			return packet([doc.export({ mode: "snapshot" })]);
+			return packet([
+				doc.export(
+					shallow
+						? { mode: "shallow-snapshot", frontiers: doc.oplogFrontiers() }
+						: { mode: "snapshot" },
+				),
+			]);
 		},
 		importDelta(bytes) {
 			for (const frame of bytes.frames) doc.import(frame);
+		},
+		importDeltas(updates) {
+			doc.importBatch(updates.flatMap((update) => update.frames));
 		},
 		importFull(bytes) {
 			for (const frame of bytes.frames) doc.import(frame);

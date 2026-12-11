@@ -1,13 +1,16 @@
 # Performance benchmarks
 
 The [full comparison](CRDT-COMPARISON.md) measures the current engine against
-native json-joy, Yjs 13.6.33 (V2 and V1) and Loro 1.17.1 (Node WASM). It
-contains all 95 measurements, payload sizes, scenario descriptions and
-direct/public API comparisons. Its raw reference is
-[core-compact-20261111.json](baselines/core-compact-20261111.json), measured
-with the compact single-write frame (envelope 4). The
-[hybrid transport note](HYBRID-TRANSPORT.md) describes the architecture and its
-limits; its numbers are those of the previous campaign.
+native json-joy, Yjs 13.6.33 (V2 and V1) and Loro 1.17.1 (WASM) in three
+runtimes: Chrome Headless, the default for its main tables, Node and Bun. It
+contains every measurement, payload sizes, an aged document, batched variants,
+scenario descriptions and direct/public API comparisons. Its raw reference is
+[crdt-runtimes-20261208.json](baselines/crdt-runtimes-20261208.json). The
+previous reference, Bun only,
+[core-compact-20261111.json](baselines/core-compact-20261111.json), was measured
+before fields without `versioned()` stopped using the compact single-write
+frame (envelope 4). The [hybrid transport note](HYBRID-TRANSPORT.md) describes
+the architecture and its limits; its numbers are those of an earlier campaign.
 Competitor dependencies belong only to this private benchmark workspace.
 
 The [native Rust database benchmark](database/README.md) exercises
@@ -26,24 +29,46 @@ bun run bench:database
 bun run test:crdt
 bun run bench:crdt --output benchmarks/results/crdt-new.json --markdown benchmarks/results/crdt-new.md
 bun run bench:crdt --quick --output benchmarks/results/crdt-quick.json --markdown benchmarks/results/crdt-quick.md
-bun run bench:compare benchmarks/baselines/core-compact-20261111.json benchmarks/results/crdt-new.json --strict
+bun run bench:crdt --runtime bun --filter aged --output benchmarks/results/aged.json --markdown benchmarks/results/aged.md
+bun run bench:compare benchmarks/baselines/crdt-runtimes-20261208.json benchmarks/results/crdt-new.json --strict
 ```
 
-A quick or filtered run should always set `--markdown` to preserve the complete
-committed report. The deliberate release-reference command is:
+`--runtime` takes a comma-separated list among `chrome`, `node` and `bun`; the
+first one is the default runtime of the report. Chrome runs through Playwright's
+Chromium (`bun x playwright install chromium` once) and Node must be on the
+`PATH`. A quick, filtered or single-runtime run should always set `--markdown`
+to preserve the complete committed report. The deliberate release-reference
+command, about a quarter of an hour on an Apple M4, is:
 
 ```sh
-bun run bench:crdt --output benchmarks/baselines/core-compact-20261111.json --markdown benchmarks/CRDT-COMPARISON.md
+bun run bench:crdt --output benchmarks/baselines/crdt-runtimes-20261208.json --markdown benchmarks/CRDT-COMPARISON.md
 ```
+
+Then point `packages/website/scripts/benchmark-data.ts` and the baseline link
+of `crdt-report.ts` at the new file.
 
 ## CRDT comparison method
 
+`crdt-comparison.ts` bundles the portable scenarios of `crdt-suite.ts` with
+Bun, then runs them in each runtime, one after the other: as a child process
+under Node (`--expose-gc`) and Bun, and in a Chrome Headless page driven by
+Playwright (`--js-flags=--expose-gc`). Each runtime loads the published Loro
+build meant for it: the browser build in Chrome, the Node build elsewhere.
+
+A browser rounds `performance.now()`: to 100 µs on an ordinary page, to 5 µs on
+a cross-origin isolated one. The Chrome page is isolated (COOP/COEP), and each
+sample times several independent states prepared beforehand, so that a sample
+lasts about a millisecond or more in every runtime. Results record the states
+and iterations per sample.
+
 The full suite uses five warmup samples and 25 measured samples. `--quick`
-uses two plus eight. Each sample gets fresh replicas. Participants are shuffled
-with a fixed seed. Fixtures, GC, reference-handle lookup, verification and
-cleanup are outside timing. Created replicas remain alive until timing ends.
-The report records runtime/library versions, CPU, architecture, platform,
-parameters, timestamp, base commit and dirty-worktree status.
+uses two plus eight. The aged document replays a whole session per sample and
+uses one warmup sample plus ten (three in quick mode). Each sample gets fresh
+replicas. Participants are shuffled with a fixed seed. Fixtures, GC,
+reference-handle lookup, verification and cleanup are outside timing. Created
+replicas remain alive until timing ends. The report records runtime/library
+versions, CPU, architecture, platform, parameters, timestamp, base commit and
+dirty-worktree status.
 
 The data shape is the same in every engine: document metadata, an atomic
 string, an editable nested map and a list of editable maps. Pulsify receives an
@@ -52,20 +77,37 @@ new engine exploits that schema; it does not replace containers with opaque
 JSON constants. The native json-joy graph builder is preserved separately in
 [json-joy-builder.ts](json-joy-builder.ts).
 
-The 18 primary scenarios cover creation with and without export, first and
+The primary scenarios cover creation with and without export, first and
 repeated export, cached scalar reads, committed writes with three history
 sizes, editable-object appends, edit plus encoding, incremental round trips,
-initial load plus a detached snapshot, offline merge and a 16-peer map conflict.
+initial load with and without a detached snapshot, offline merge and a 16-peer
+map conflict.
+
+Batched variants commit 100 writes or 100 appends together, with Yjs
+`transact`, one Loro commit or one json-joy flush; Pulsify has no transaction
+API and commits each write. The 16-peer conflict is also imported in one call:
+Loro `importBatch`, one Pulsify apply, one Yjs transaction. Compared with their
+one-by-one versions, they separate the cost of a call, such as the
+JavaScript/WASM boundary of Loro, from the engine's work.
+
+The aged document starts from 100 items. Eight replicas edit offline in 20
+rounds of 50 seeded edits (item fields, count, title, appends and deletes),
+then merge through a ninth always-online replica after every round; the last
+replica leaves halfway. Four scenarios time the session itself, the first full
+export after it, loading that export into a new replica with a detached view,
+and the catch-up of the absent replica. They also record the bytes exchanged
+during the session, the export size and the catch-up delta size. A Loro shallow
+snapshot, without history, is measured beside the full one.
 Separate cases compare native json-joy, the direct Pulsify setter and the public
 Pulsify proxy. Both Pulsify setters use the same guarded commit/journal path;
 an adapter test checks identical document states and encoded rows.
 
 Times are **medians and p95 values of per-sample average operation times**.
 They are not individual-event tail-latency measurements. Small differences,
-especially nanosecond-scale ones, can reflect JIT or scheduling noise. An
-aggregate speedup uses the unweighted geometric mean of `competitor median /
-Pulsify median`, with each of the 18 cases receiving equal weight. It does not
-establish a universal engine ranking or statistical significance.
+especially nanosecond-scale ones, can reflect JIT or scheduling noise. Rankings
+also change between runtimes: V8 (Chrome, Node) and JavaScriptCore (Bun,
+Safari) differ in their WASM boundary, GC and JIT. None of these numbers
+establishes a universal engine ranking or statistical significance.
 
 Local creation and writes retain native operations without binary encoding.
 Cases whose name includes encoding or export add that work explicitly. Initial
@@ -76,14 +118,18 @@ round trips include vector capture, edit, encoding, peer import and a peer read,
 without network transport, acknowledgement or durable storage.
 
 The engines retain different histories. Pulsify transfers immutable operation
-rows with document IDs and causal vectors. Between two pulses, a lone scalar
-write travels as a compact frame that the receiver expands into the same row;
+rows with document IDs and causal vectors. Between two pulses, a lone write to
+a `versioned()` scalar field travels as a compact frame that the receiver
+expands into the same row;
 connector sessions, relays and stores keep exact rows. Json-joy exports structural snapshots
 and deltas, which can condense overwritten registers. Yjs uses its default GC;
 Loro uses snapshots with history and updates. Keep these differences and payload
-sizes next to offline-merge results. The Loro library is Node WASM, initialized
-before measurement; neither process startup nor WASM compilation is timed.
-JavaScript heap alone cannot rank total memory against WASM.
+sizes next to offline-merge results. The suite's schema does not use
+`versioned()`: its fields keep their last value only and travel as exact rows,
+since the compact single-write frame requires `versioned()` fields. The Loro
+library is WASM, initialized before measurement; neither process startup nor
+WASM compilation is timed. JavaScript heap alone cannot rank total memory
+against WASM.
 
 The suite does not time rich-text editing, schema migrations, materializers,
 constants, database ingestion or database queries. Those features have separate
