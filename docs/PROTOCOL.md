@@ -286,9 +286,10 @@ Each operation starts with its numeric `kind:uint`, followed by these fields:
 | 11 | Set or remove text attributes of a range of entries | target:string, first:string, count:uint, attributes:codec-unknown |
 | 12 | Insert text characters with optional shared attributes | target:string, after:string, text:string, attributes:codec-unknown |
 | 13 | Delete a range of sequence entries | target:string, first:string, count:uint |
+| 14 | Serials the preceding operation allocates | count:uint |
 
 Kinds 7 to 9 were added in Pulsify 13, kinds 10 and 11 in Pulsify 15, and
-kinds 12 and 13 in Pulsify 17, without a new payload version: an older decoder rejects
+kinds 12 and 13 in Pulsify 17, and kind 14 in Pulsify 21, without a new payload version: an older decoder rejects
 a payload that contains one, and a newer decoder reads every earlier payload.
 All operation kinds use payload version 3. Encoders and decoders require this
 version for ordinary, grouped and state envelopes. The Rust relay uses operations
@@ -677,9 +678,12 @@ no new message kinds or protocol negotiation.
 
 Root `id`, `kind` and `generation` are managed metadata. Version changes are
 reserved for compatible registered migrations. Roots must be objects with the
-expected identity and kind. Replacing a parent or entry value does not reattach
-edits addressed to its old child; cached public views of detached children
-become invalid.
+expected identity and kind. A root is a node without a parent, and every root
+carries this metadata, the current one or one that a restore replaced: a
+migration written for a replaced root is accepted, and changes nothing visible,
+on a replica that still holds that root as on one that does not. Replacing a
+parent or entry value does not reattach edits addressed to its old child;
+cached public views of detached children become invalid.
 
 Definitions compile field codecs, numeric slots, value checks and detached
 copies once. Rejected local values do not advance the clock or journal. Remote
@@ -698,6 +702,27 @@ migration commits. A field omitted by a new schema may remain as immutable
 legacy data; its old value is not made mutable by omitting it from the schema.
 Materializers and migrator functions remain local code and are never sent to
 the relay.
+
+Two things cannot be changed on a value in place: what is locked (`constant`,
+`frozen`), and whether a sequence is an array or a tuple. The *epoch* of a root
+field at a schema version counts the migrations, up to that version, that
+changed where the locks and the tuples are under that field. A migration that
+changes a lock or an array/tuple shape under a root field rewrites that field
+in its migration row, as a new value built with the new schema, and a root
+field is won by epoch, then by stamp: the epoch of a write is that of its
+author's schema version, which its row names, and states are joined by the
+same rule with the schema version of their header. So a locked field holds the
+value of one row, the same on every replica whatever the order of arrival, and
+a tuple is a node that nobody could reorder. A write of an older version under
+such a field, concurrent with the migration or later, is accepted and has no
+visible effect; of two concurrent migrations, each rewrites the field and one
+wins. Constants are checked in the layout of the author, like every other
+check. *Limit*: a migration row written by Pulsify 20 did not rewrite a field
+whose value it left unchanged (an array made a tuple, a lock on an absent or
+empty value); such a document keeps the order dependence Pulsify 20 had there,
+and a later write of the whole field by an older version is dropped by the
+replicas already migrated but kept by one that replays it before the migration
+row. Storing the epoch with each root field would settle it, and is not done.
 
 Published migration chains are append-only: once a step has been used, never
 replace, remove or reorder it, or change its historical schema or transformation.
@@ -950,6 +975,192 @@ Frames are canonical: integers are minimal varints, unknown flags, an empty
 flagged vector, a zero flagged request ID, a flagged vector equal to the derived
 one and an unflagged integer value are rejected, as are trailing bytes. The
 frame, vector and expanded payload bounds of envelope 2 apply.
+
+## Optional compact plain writes (envelope 5)
+
+Envelope 5 extends envelope 4 with two flags so lone plain writes (operation
+kind 7) and lone writes immediately preceded by a compacted gap travel in the
+same compact frame layout while still decoding back to exact rows byte for byte.
+Like envelope 4, it is client-only between pulses of the same document; relays,
+stores, `Connection`, cloud servers and the Rust crate stay on envelopes 1 to 3
+and reject it as `UNSUPPORTED_VERSION`.
+
+```text
+protocolVersion:uint = 5
+operationsVersion:uint = 3
+flags:uint                 // envelope 4 flags (1..16) | 32 LAST | 64 GAP
+docId:string
+[requestId:uint]           // flag 1
+sid:uint, clock:uint
+lamportOffset:uint         // lamport - clock
+[skipped:uint]             // flag 64; 1 <= skipped < clock
+[external:vector]          // flag 4
+[vv:vector]                // flag 2
+targetActor:uint
+targetClock:uint, targetSerial:uint
+field:uint | string        // string with flag 8
+value                      // uint with flag 16, else raw value bytes
+```
+
+- At least one of `LAST` (32) or `GAP` (64) must be set; otherwise envelope 4
+  is used.
+- `LAST` rebuilds operation kind 7 (last-value scalar write) instead of kind 1
+  and is rejected on `versioned()` fields (`INCOMPATIBLE_DOCUMENT`).
+- `GAP` prepends a canonical gap row `(sid, clock - skipped, span = skipped)`
+  before the scalar row. When the sender holds a straddling prefix row, only
+  the uncovered suffix `[max(vv[sid], 1), clock)` is encoded as `skipped`.
+- If a row is neither a native patch nor a `ScalarRun` entry, the encoder
+  parses the row payload and uses envelope 5 only when re-encoding matches the
+  original row bytes byte for byte.
+- When a `LAST` frame arrives on a state-loaded receiver whose target node is
+  absent and covered by state coverage (dead), the receiver validates the value
+  bytes and causal base, advances its vector, state coverage and Lamport clock,
+  and never fabricates a row at `(sid, clock)`.
+
+## Optional lossless row batches (envelope 6)
+
+Envelope 6 is a lossless, **schema-free** batch of exact rows between pulses.
+Every decoded row is reconstructed byte for byte (exact `operations`, `span`,
+`dependencies`, `sid`, `clock`). Relays, stores, `Connection` and the Rust
+crate reject byte 6 as `UNSUPPORTED_VERSION`.
+
+```text
+protocolVersion:uint = 6
+operationsVersion:uint = 3
+flags:uint                 // 1 requestId, 2 non-empty vv, 4 kind=3
+docId:string
+[requestId:uint]           // flag 1
+[vv:vector]                // flag 2
+body                       // shared with envelope 7 history section
+```
+
+The batch body carries:
+
+- **Tables**: actor table (`sid >= 65536`), schema fingerprint table, field
+  name table, and node/entry ID table (structured `actor:clock:serial` or raw
+  string, including non-ASCII).
+- **Actor runs**: rows grouped by actor with implied consecutive clocks and
+  ZigZag-encoded Lamport deltas.
+- **Relative dependencies**: encoded relative to the same actor's previous row
+  in the run (no change, actor-clock step, or explicit diff).
+- **Four row modes**: `GAP` (canonical or custom gap row), `STRUCT_SINGLE`
+  (single parsed operation with table references and float64 integer
+  compression), `STRUCT_MULTI` (multi-op transaction), and `RAW` (exact payload
+  bytes fallback for any payload not represented structurally, including
+  non-canonical varints or unknown op shapes).
+
+Expanded row count and byte limits are checked before allocation. Oversized
+batches are split into independent envelope 6 frames (`encodeBatchFrames`).
+
+## Optional state snapshots and deltas (envelope 7)
+
+Envelope 7 carries current CRDT state plus compact exact history for
+`versioned()` fields and text (`plainText()` / `richText()`). It is used for
+full exports (`vv = []`) and partial state deltas (`baseVV`) between Pulsify 21
+pulses (`peerVersion: 7`). Relays, stores, `Connection` and the Rust crate stay
+on envelopes 1 to 3 and reject byte 7 as `UNSUPPORTED_VERSION`.
+
+```text
+protocolVersion:uint = 7
+operationsVersion:uint = 3
+flags:uint                 // 1 BASE, 2 HISTORY, 4 MISSING, 8 ROOT, 128 CHUNK
+docId:string
+vv:vector                  // sender version vector
+[baseVV:vector]            // flag 1: causal base of a partial state
+lamport:uint               // sender Lamport clock
+stateSection:bytes         // actor table + root metadata + node tree (sentinel-terminated)
+[missingHistory]           // flag 4: count + (sid, start, length) half-open ranges
+[historyBody]              // flag 2: envelope 6 batch body of versioned/text rows
+```
+
+- **Header without schema**: `protocolVersion`, `operationsVersion`, `flags`,
+  `docId`, `vv`, optional `baseVV`, `lamport`, and `stateSection` length are
+  readable without loading the document schema.
+- **State section**: encodes live objects (slot-indexed or named keys, counter
+  actor keys), arrays and text (entries, moves, tombstones as ID runs without
+  deleted content, rich-text marks including deleted structural anchors), and
+  optional creation `wireLayout` provenance when an object's creation layout
+  differs from its current migrated layout. The creation layout only decodes
+  numeric field slots. Partial states omit unchanged subtrees and covered
+  tombstones.
+- **Typing**: a row is typed by its author's schema at its target's place, and
+  what it builds is retyped as a migration retypes. The place is the chain of
+  parent keys from the root to the target, which never changes and which a
+  state carries: every replica finds the same layout, whatever its own schema
+  version, whenever the row arrives, and whether or not the target is still
+  attached. So a value creates the same nodes, in the same order, on every
+  replica that holds its target. Validation checks (tuple cardinality, plain
+  text, map keys, constants) use that layout too. What a state of another
+  schema version brings is retyped the same way when it is joined. A union
+  keeps the variant a node was built with: the row that builds a node picks
+  the variant from the value it writes, and the variant is then carried from
+  one schema to another by its position, through optionals: the tag of a
+  tagged union, and in an untagged union the rank among the variants of the
+  same kind. The value is read again only where the other schema has no such
+  position. A state carries the layout of each node, so a cold replica holds
+  the same variant. So the variants of one kind keep their order in an
+  untagged union across versions: reordering them, or inserting one before
+  another of its kind, would give existing nodes another variant.
+- **Cold load and join**: receivers construct `CoreNode`s directly without
+  replaying superseded plain edits and merge concurrent states by node and
+  entry identity (registers keep the greater stamp; sequences take the union of
+  entries, tombstones and moves).
+- **Causal base**: a partial state whose `baseVV` the receiver does not cover
+  is rejected with `HISTORY_UNAVAILABLE` (there is no pending state queue).
+  Pending rows covered by an incoming state are validated via `CoreModel.validate`
+  with effects suppressed; history rows are retained and plain rows are dropped.
+- **Dead nodes**: any node ID whose `(sid, clock)` lies within the replica's
+  state coverage and is absent from `model.index` is treated as dead. Late
+  operations on dead targets advance the Lamport clock without visible effect,
+  and keep the serials they would have allocated, so that the later operations
+  of their transaction get the IDs their author gave them. Without the target,
+  a replica counts the serials from the operation alone (a value's untyped
+  nodes); where the target's layout changes that count (a counter creates a
+  node, a frozen or literal value none) and a later operation of the
+  transaction allocates, the author declares the actual count with a kind 14
+  right after the operation, at most `2^32`. Rows that need no declaration keep
+  their bytes. On a live target, a declared count that differs from the
+  operation's allocation is `INVALID_MESSAGE`; on a dead target, it replaces the
+  untyped count. A kind 14 that follows no operation, or another kind 14, is
+  `INVALID_MESSAGE`, and a Pulsify 20 decoder rejects the whole row. *Accepted trade-off*: below state coverage, a state-loaded replica cannot
+  distinguish a previously deleted node from a covered ID that never existed.
+  Outside state coverage and on full-history replicas, validation is unchanged.
+- **Exact history and completeness**: each row's history status is decided once
+  at ingest from the row and the author's schema (`versioned()` fields, text,
+  migrations, restores, and conservatively unknown/dead targets). The layout
+  of a target is its author's, found as for typing; when the target is unknown
+  or dead, or has no layout in the schema of an author on another version, the
+  row is kept. History-section rows are checked for
+  their framing on load, and validated like any row when a checkout, a
+  `snapshotPulse({ at })` or a rebuild replays them. If the sender
+  has versioned-history holes (for example after envelope 3 condensation),
+  `FLAG_MISSING` propagates those intervals so the receiver reports
+  `HISTORY_UNAVAILABLE` until exact rows are recovered (`recoverPulseHistory`).
+- **Non-versioned containers**: non-versioned arrays, records, maps and trees
+  keep their current state and identities across state exchanges, not a
+  guaranteed past. Exporting to `peerVersion < 7` when a replica holds
+  state-only coverage for the requested range fails with `HISTORY_UNAVAILABLE`.
+- **Chunking and budget**: states larger than 8 MiB (up to the 64 MiB log
+  budget) are split into 4 MiB chunk frames (`flags = 128`, random transfer ID,
+  chunk index, chunk count, total bytes, digest string of the whole frame,
+  slice) and reassembled before decoding. A receiver refuses a chunk that would
+  hold more than the total, checks the digest after assembly, and drops the
+  transfer on any error. The log charges a state's frame bytes, replacing the
+  charge of the state it already holds. A state its log already covers changes
+  neither the model nor the charge: only the history rows the log lacks are
+  kept, so the result does not depend on which state arrived first.
+
+### Protocol negotiation
+
+`SUPPORTED_PROTOCOL_VERSIONS` is `[1, 2, 3, 4, 5, 6, 7]`. Relays, stores and
+`Connection` negotiate up to `3`. Between pulses (`exportPulseUpdates`):
+
+- `peerVersion: 7` selects envelope 5 for an eligible lone write, envelope 6
+  for small exact batches or versioned incremental runs (with envelope 3 when
+  condensing long scalar runs), and envelope 7 for full exports, state-backed
+  ranges, and larger plain/mixed incremental updates.
+- `peerVersion: 4`, `5`, and `6` keep their explicit meanings when requested,
+  and `{ mode: "history" }` always exports exact rows (envelopes 1, 2, or 6).
 
 ## Permanent deletion (Pulsify 14)
 

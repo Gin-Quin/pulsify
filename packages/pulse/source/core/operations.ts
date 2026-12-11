@@ -29,12 +29,21 @@ import {
 
 export type CoreField = string | number;
 export type CoreScalar = null | undefined | boolean | number | string;
+export type CoreOperation = Operation & {
+	/**
+	 * The serials the operation allocates, which its author declares when its
+	 * target's layout decides them and a later operation of the transaction
+	 * allocates too: a replica without that target could not count them. It
+	 * travels as a kind 14 right after the operation.
+	 */
+	serials?: number;
+};
 /**
  * `last` marks a write to a register that keeps no history: its row is
  * deleted once a newer write to the same register is known. It travels as
  * kind 7 (assignment) or 8 (deletion), and its value creates no node.
  */
-export type CoreOperation =
+type Operation =
 	| { kind: 0; value: PreparedValue }
 	| {
 			kind: 1;
@@ -217,6 +226,8 @@ const operationSchema = union({
 			first: "string",
 			count: "uint",
 		},
+		// The serials of the operation before it: see `CoreOperation`.
+		14: { count: "uint" },
 	},
 });
 /**
@@ -443,6 +454,7 @@ function decodePatch(decoder: Decoder): ReturnType<typeof codec.decode> {
 	return codec.decode(decoder);
 }
 const generic = createCodec("unknown");
+const MAX_DECLARED_SERIALS = 2 ** 32;
 export type ValueEncoding = {
 	encode(
 		value: PreparedValue,
@@ -521,6 +533,10 @@ export function encodeCorePatch(
 			};
 		return op;
 	});
+	for (let i = patch.ops.length - 1; i >= 0; i--) {
+		const count = patch.ops[i]!.serials;
+		if (count !== undefined) ops.splice(i + 1, 0, { kind: 14, count });
+	}
 	if (patch.time !== undefined) ops.push({ kind: 9, time: patch.time });
 	const bytes = codec.encode({
 		version: OPERATIONS_VERSION,
@@ -538,15 +554,16 @@ export function decodeCorePatch(
 	schema?: string,
 ): CorePatch {
 	try {
-		if (row.operations.length > MAX_PATCH_BYTES)
+		// Read once: a row may build its bytes on every read.
+		const operations = row.operations;
+		if (operations.length > MAX_PATCH_BYTES)
 			throw new PulseError("LIMIT_EXCEEDED", "Patch payload exceeds 1 MiB");
 		// A span above one also covers replaced writes that followed this one.
-		if (isGap(row.operations))
-			return new CorePatch(row.sid, row.clock, 1, "", []);
-		const decoder = createDecoder(row.operations);
+		if (isGap(operations)) return new CorePatch(row.sid, row.clock, 1, "", []);
+		const decoder = createDecoder(operations);
 		const decoded = decodePatch(decoder);
 		if (
-			decoder.pos !== row.operations.length ||
+			decoder.pos !== operations.length ||
 			decoded.version !== OPERATIONS_VERSION ||
 			row.span < 1 ||
 			!decoded.ops.length ||
@@ -597,7 +614,8 @@ export function decodeCorePatch(
 				};
 			if (op.kind === 8)
 				return { kind: 2, target: op.target, field: op.field, last: true };
-			if (op.kind === 9) throw new PulseError("INVALID_MESSAGE", "Stray time");
+			if (op.kind === 9 || op.kind === 14)
+				throw new PulseError("INVALID_MESSAGE", "Stray time or serials");
 			if (op.kind === 0 || op.kind === 4)
 				return { ...op, value: value(op.value) };
 			if (op.kind === 3) return { ...op, values: op.values.map(value) };
@@ -643,10 +661,15 @@ export function decodeCorePatch(
 			if (!decoded.ops.length || !Number.isSafeInteger(time))
 				throw new PulseError("INVALID_MESSAGE", "Invalid transaction time");
 		}
-		const ops =
-			decoded.ops.length === 1
-				? [operation(decoded.ops[0]!)]
-				: decoded.ops.map(operation);
+		const ops: CoreOperation[] = [];
+		for (const op of decoded.ops) {
+			const previous = ops[ops.length - 1];
+			// Serials follow an operation, once, and keep IDs exact integers.
+			if (op.kind !== 14 || !previous || previous.serials !== undefined)
+				ops.push(operation(op));
+			else if (op.count <= MAX_DECLARED_SERIALS) previous.serials = op.count;
+			else throw new PulseError("INVALID_MESSAGE", "Invalid serials");
+		}
 		return new CorePatch(
 			row.sid,
 			row.clock,

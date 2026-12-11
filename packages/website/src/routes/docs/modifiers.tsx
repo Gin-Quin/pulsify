@@ -217,10 +217,13 @@ export default function Modifiers() {
 			</p>
 			<CodeBlock title="invoice.ts" code={versions} />
 			<p>
-				Text, arrays and trees always keep their history, since every edit is
-				part of the result, and so does an assignment that creates an object, an
-				array, a text or a counter. What peers see does not change: the same
-				write wins everywhere.
+				Text fields (<code>plainText()</code> and <code>richText()</code>) keep
+				their exact history. Non-versioned arrays, records, maps and trees keep
+				their current state and identities, not a guaranteed past: peer state
+				exchanges may drop superseded values and deleted contents. Wrap a
+				container or the document schema in <code>versioned()</code> when you
+				need exact history. What peers see does not change: the same state wins
+				everywhere.
 			</p>
 			<p>
 				Changing the mode of a field is a schema change, made by a migration

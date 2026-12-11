@@ -22,6 +22,7 @@ import {
 	encodeStateMessage,
 	type StateDelta,
 } from "./stateDeltas.js";
+import { encodeBatchFrames } from "./batchCodec.js";
 import { chunkRows } from "./chunkRows.js";
 import { encodeCompactSet } from "./compactSet.js";
 import { PulseError } from "./errors.js";
@@ -52,7 +53,7 @@ function columnOf(
 			};
 	}
 	const entry = scalarEntryOf(row);
-	if (entry)
+	if (entry && !entry.run.last)
 		return {
 			...entry.run,
 			clock: row.clock,
@@ -83,7 +84,7 @@ function matches(
 	const native = nativePatchOf(row),
 		entry = native ? undefined : scalarEntryOf(row),
 		patch = native ?? entry?.run;
-	if (!patch) return false;
+	if (!patch || entry?.run.last) return false;
 	const clock = native ? native.clock : entry!.run.clock + entry!.offset,
 		lamport = native ? native.lamport : entry!.run.lamport + entry!.offset;
 	return (
@@ -122,8 +123,8 @@ export function encodeStateUpdates(
 	vv: PulseVersionVector,
 	message: Update,
 	meta?: PulseMeta,
-	/** The peer accepts envelope 4 for a lone scalar write. */
-	compact = false,
+	/** Peer envelope capability (0 = v3 only, 4/5 = compact writes, 6+ = row batches). */
+	compact: 0 | 4 | 5 | 6 = 0,
 ): Uint8Array[] {
 	const tail = meta && log.borrowNativeTail(vv);
 	if (tail && tail.count >= STATE_THRESHOLD) {
@@ -140,13 +141,31 @@ export function encodeStateUpdates(
 			return [encodeStateMessage(message, delta)];
 		}
 	}
+	if (log.needsStateSince(vv))
+		throw new PulseError(
+			"HISTORY_UNAVAILABLE",
+			"Requested updates include state-only changes; negotiate protocol version 7",
+		);
 	const available = log.borrowMissing(vv, true);
 	// The common single-edit path needs no state planning or dependency sort.
 	if (available.length < STATE_THRESHOLD && !log.borrowStates().length) {
-		if (compact && meta && message.kind === 4 && available.length === 1) {
-			const frame = encodeCompactSet(message, available[0]!, meta.model);
+		if (
+			compact &&
+			meta &&
+			message.kind === 4 &&
+			(available.length === 1 || (compact >= 5 && available.length === 2))
+		) {
+			const frame = encodeCompactSet(
+				message,
+				available,
+				vv,
+				meta.model,
+				compact >= 5,
+			);
 			if (frame) return [frame];
 		}
+		if (compact >= 6)
+			return encodeBatchFrames({ ...message, rows: available } as Update);
 		const chunks = chunkRows(available);
 		if (!chunks.length) chunks.push([]);
 		return chunks.map((rows, i) =>
@@ -300,16 +319,23 @@ export function encodeStateUpdates(
 	}
 	flush();
 	if (!parts.length) parts.push({ rows: [] });
-	return parts.map((part, i) => {
+	const frames: Uint8Array[] = [];
+	for (let i = 0; i < parts.length; i++) {
+		const part = parts[i]!;
 		const m = {
 			...message,
 			rows: part.rows,
 			...(message.kind === 2
 				? { complete: i === parts.length - 1 }
-				: { requestId: message.requestId ? message.requestId + i : 0 }),
+				: {
+						requestId: message.requestId
+							? message.requestId + frames.length
+							: 0,
+					}),
 		} as Update;
-		return part.delta
-			? encodeStateMessage(m, part.delta)
-			: encodeMessage(m, { peerVersion: 2 });
-	});
+		if (part.delta) frames.push(encodeStateMessage(m, part.delta));
+		else if (compact >= 6) frames.push(...encodeBatchFrames(m));
+		else frames.push(encodeMessage(m, { peerVersion: 2 }));
+	}
+	return frames;
 }

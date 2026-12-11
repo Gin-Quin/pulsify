@@ -235,6 +235,16 @@ export function restoreSourceOf(root: CoreNode): RestoreSource {
 }
 
 /**
+ * Apply a step of a replay. It is checked first: rows that came in the
+ * history of a state were only checked for their framing then.
+ */
+export function replayStep(model: CoreModel, { row, patch }: ReplayStep) {
+	const dependencies = new Map([[patch, row.dependencies]]);
+	model.validate([patch], dependencies, model.stateCoverage.size > 0);
+	model.apply(patch);
+}
+
+/**
  * The document at a version, from the rows of a journal: what a restore to
  * that version builds, on every replica alike. That takes every row below
  * the version: one write that replaced another there makes replicas hold
@@ -267,10 +277,11 @@ export function replayTo(
 				"HISTORY_UNAVAILABLE",
 				"The journal does not hold every row below that version",
 			);
-	for (const { patch } of orderRows(below, model)) {
+	for (const step of orderRows(below, model)) {
+		const { patch } = step;
 		if (patch.ops.some((op) => (op.kind === 1 || op.kind === 2) && op.last))
 			throw replaced;
-		model.apply(patch);
+		replayStep(model, step);
 	}
 	return model.root ? restoreSourceOf(model.root) : undefined;
 }

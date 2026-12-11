@@ -78,6 +78,10 @@ collaborative string without formatting: concurrent edits merge, assigning a
 string edits only what changed, and its positions count UTF-16 code units.
 A `counter()` field is a number that every peer increments, decrements or
 sets: it keeps one count per actor, so concurrent changes all add up.
+Plain fields and non-versioned containers exchange compact current state by
+default between Pulsify 21 pulses (envelopes 5 to 7), while `versioned()`
+fields, `plainText()` and `richText()` keep their exact history. Relays,
+stores and connectors stay schema-free on envelopes 1 to 3.
 A field keeps its last value only, so documents and databases grow with
 their size rather than with their edits; `versioned()` keeps every write of
 a field, with its time if asked.

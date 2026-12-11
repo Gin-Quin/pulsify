@@ -19,9 +19,17 @@ import {
 	MAX_PATCH_BYTES,
 	MAX_VECTOR_ENTRIES,
 } from "./limits.js";
-import { nativePatchOf } from "./PatchLog.js";
+import {
+	clockAt,
+	gapRow,
+	isGapRow,
+	MAX_LOG_BYTES,
+	nativePatchOf,
+	scalarPatchOf,
+} from "./PatchLog.js";
 import {
 	requireRun,
+	runOperation,
 	runOperationSize,
 	runRows,
 	scalarEntryOf,
@@ -32,6 +40,7 @@ import {
 	type ScalarRun,
 } from "./scalarRuns.js";
 import { validateDocId } from "./validateDocId.js";
+import { decodeDeadCompact } from "./stateCodec.js";
 import { OPERATIONS_VERSION } from "./versions.js";
 
 /**
@@ -42,12 +51,15 @@ import { OPERATIONS_VERSION } from "./versions.js";
  * original row, so journals and storage never see this format.
  */
 export const COMPACT_VERSION = 4;
+export const COMPACT_V5_VERSION = 5;
 const REQUEST = 1,
 	VECTOR = 2,
 	EXTERNAL = 4,
 	NAMED = 8,
-	INTEGER = 16;
-type Model = Pick<CoreModel, "schemaId" | "scalarColumn" | "index">;
+	INTEGER = 16,
+	LAST = 32,
+	GAP = 64;
+type Model = Pick<CoreModel, "schemaId" | "scalarColumn" | "index" | "isDead">;
 type Update = Extract<PulseMessage, { kind: 4 }>;
 
 const frame = createEncoder(256);
@@ -66,10 +78,12 @@ function nodeId(target: string): [number, number, number] | undefined {
 	const parts = target.split(":");
 	if (parts.length !== 3) return;
 	const id = parts.map(Number) as [number, number, number];
+	if (id[0] < 65536 || id[1] < 1 || id[2] < 0) return;
 	return id.every((n, i) => Number.isSafeInteger(n) && String(n) === parts[i])
 		? id
 		: undefined;
 }
+export { isIntegerValue, integerAt, nodeId as parseNodeId };
 /** The sender vector is implied when it is this row's dependencies plus the row. */
 function derivedVector(
 	sid: number,
@@ -114,25 +128,91 @@ function sameVector(a: PulseVersionVector, b: PulseVersionVector): boolean {
 	);
 }
 
+function parseScalarRow(row: PulsePatchRow, model: Model) {
+	try {
+		const b = row.operations,
+			d = createDecoder(b);
+		if (uint(d) !== OPERATIONS_VERSION) return;
+		const lamport = uint(d),
+			schema = text(d),
+			kind = uint(d) === 1 ? uint(d) : 0;
+		if (lamport < 1 || schema !== model.schemaId || (kind !== 1 && kind !== 7))
+			return;
+		const target = text(d),
+			tag = uint(d);
+		if (tag > 1) return;
+		const field: CoreField = tag ? uint(d) : text(d),
+			layout = uint(d),
+			len = uint(d);
+		const data = b.subarray(d.pos, (d.pos += len));
+		if (d.pos > b.length || uint(d) || uint(d) || d.pos !== b.length) return;
+		const col = model.scalarColumn(target, field),
+			last = kind === 7;
+		if (!col || layout !== col.id + 2) return;
+		const spans = new Uint32Array([0, len]);
+		const r = runOperation(
+			{ lamport, schema, target, field, layout, source: data, spans, last },
+			0,
+		);
+		if (r.length === b.length && !r.some((x, i) => x !== b[i]))
+			return { lamport, schema, target, field, data, last };
+	} catch {}
+	return;
+}
+
 /** Returns nothing for any write this envelope cannot express: keep exact rows then. */
 export function encodeCompactSet(
 	message: Update,
-	row: PulsePatchRow,
+	rows: readonly PulsePatchRow[],
+	vv: PulseVersionVector,
 	model: Model,
+	allowV5 = false,
 ): Uint8Array<ArrayBuffer> | undefined {
-	const patch = nativePatchOf(row),
-		entry = patch ? undefined : scalarEntryOf(row),
-		source = patch ?? entry?.run;
-	if (!source || row.span !== 1) return;
+	let row = rows[0]!,
+		skipped = 0;
+	if (rows.length === 2 && allowV5) {
+		const p = row;
+		row = rows[1]!;
+		const from = Math.max(clockAt(vv, row.sid), 1);
+		const canon =
+			isGapRow(p) &&
+			sameVector(p.dependencies, p.clock > 1 ? [[p.sid, p.clock]] : []);
+		const gapOk =
+			p.sid === row.sid &&
+			p.clock + p.span === row.clock &&
+			p.clock <= from &&
+			from < row.clock &&
+			(p.clock < from || canon);
+		if (!gapOk) return;
+		skipped = row.clock - from;
+	} else if (rows.length !== 1) return;
+	const patch = allowV5 ? scalarPatchOf(row) : nativePatchOf(row),
+		entry = patch ? undefined : scalarEntryOf(row);
+	const parsed =
+		!patch && !entry && allowV5 ? parseScalarRow(row, model) : undefined;
+	const source = patch ?? entry?.run ?? parsed;
+	const last = Boolean(
+		patch ? patch.last : entry ? entry.run.last : parsed?.last,
+	);
+	if (!source || row.span !== 1 || (!allowV5 && (last || skipped))) return;
 	const column = model.scalarColumn(source.target, source.field);
+	const bad =
+		(last && column?.versioned) ||
+		(model.index.get(source.target)?.layout?.counter &&
+			source.field !== row.sid);
 	if (
 		!column ||
 		source.schema !== model.schemaId ||
-		(entry && entry.run.layout !== column.id + 2)
+		(entry && entry.run.layout !== column.id + 2) ||
+		bad
 	)
 		return;
 	const offset =
-		(patch ? patch.lamport : entry!.run.lamport + entry!.offset) - row.clock;
+		(patch
+			? patch.lamport
+			: entry
+				? entry.run.lamport + entry.offset
+				: parsed!.lamport) - row.clock;
 	const target = nodeId(source.target);
 	let own = 0;
 	const external: PulseVersionVector = [];
@@ -151,17 +231,22 @@ export function encodeCompactSet(
 		own !== (row.clock > 1 ? row.clock : 0)
 	)
 		return;
+	const sameVec = sameVector(
+		message.vv,
+		derivedVector(row.sid, row.clock, external),
+	);
+	if (!sameVec && !message.vv.length && (last || skipped)) return;
 	const named = typeof source.field === "string";
 	let flags =
 		(message.requestId ? REQUEST : 0) |
-		(sameVector(message.vv, derivedVector(row.sid, row.clock, external))
-			? 0
-			: VECTOR) |
+		(sameVec ? 0 : VECTOR) |
 		(external.length ? EXTERNAL : 0) |
-		(named ? NAMED : 0);
+		(named ? NAMED : 0) |
+		(last ? LAST : 0) |
+		(skipped ? GAP : 0);
 	const e = frame;
 	e.pos = 0;
-	writeVarUint(e, COMPACT_VERSION);
+	writeVarUint(e, flags & 96 ? COMPACT_V5_VERSION : COMPACT_VERSION);
 	writeVarUint(e, OPERATIONS_VERSION);
 	writeVarUint(e, 0);
 	writeVarString(e, message.docId);
@@ -169,6 +254,7 @@ export function encodeCompactSet(
 	writeVarUint(e, row.sid);
 	writeVarUint(e, row.clock);
 	writeVarUint(e, offset);
+	if (flags & GAP) writeVarUint(e, skipped);
 	if (flags & EXTERNAL) writeVector(e, external);
 	if (flags & VECTOR) writeVector(e, message.vv);
 	writeVarUint(e, actor);
@@ -179,10 +265,12 @@ export function encodeCompactSet(
 	const start = e.pos;
 	const value: CoreScalar | Uint8Array = patch
 		? patch.value
-		: entry!.run.source.subarray(
-				entry!.run.spans[entry!.offset * 2],
-				entry!.run.spans[entry!.offset * 2 + 1],
-			);
+		: entry
+			? entry.run.source.subarray(
+					entry.run.spans[entry.offset * 2],
+					entry.run.spans[entry.offset * 2 + 1],
+				)
+			: parsed!.data;
 	if (typeof value === "number" && column.kind === "float64") {
 		if (isIntegerValue(value)) {
 			flags |= INTEGER;
@@ -211,33 +299,34 @@ export function decodeCompactSet(bytes: Uint8Array, model: Model): Update {
 	try {
 		requireRun(bytes.length <= MAX_FRAME_BYTES, "Compact frame limit");
 		const d = createDecoder(bytes);
-		requireRun(
-			uint(d) === COMPACT_VERSION && uint(d) === OPERATIONS_VERSION,
-			"Unsupported compact version",
-		);
+		const version = uint(d);
+		const vOk =
+			(version === 4 || version === 5) && uint(d) === OPERATIONS_VERSION;
+		requireRun(vOk, "Unsupported compact version");
 		const flags = uint(d);
-		requireRun(flags < 32, "Invalid compact flags");
+		const fOk = version === 4 ? flags < 32 : flags < 128 && (flags & 96) !== 0;
+		requireRun(fOk, "Invalid compact flags");
 		const docId = documentId(d);
 		const requestId = flags & REQUEST ? uint(d) : 0,
 			sid = uint(d),
 			clock = uint(d),
 			lamport = clock + uint(d),
+			skipped = flags & GAP ? uint(d) : 0,
 			external = flags & EXTERNAL ? vector(d) : [];
 		requireRun(
 			(!(flags & REQUEST) || requestId > 0) &&
 				sid >= 65536 &&
 				clock >= 1 &&
 				Number.isSafeInteger(lamport + 1) &&
+				(!(flags & GAP) || (skipped >= 1 && skipped < clock)) &&
 				(!(flags & EXTERNAL) || external.length > 0) &&
 				external.length + 1 <= MAX_VECTOR_ENTRIES,
 			"Invalid compact range",
 		);
 		const derived = derivedVector(sid, clock, external),
 			vv = flags & VECTOR ? vector(d) : derived;
-		requireRun(
-			!(flags & VECTOR) || !sameVector(vv, derived),
-			"Noncanonical compact vector",
-		);
+		const vCan = (version === 4 || vv.length > 0) && !sameVector(vv, derived);
+		requireRun(!(flags & VECTOR) || vCan, "Noncanonical compact vector");
 		const actor = uint(d),
 			created = uint(d),
 			serial = uint(d);
@@ -245,6 +334,22 @@ export function decodeCompactSet(bytes: Uint8Array, model: Model): Update {
 		const target = `${actor ? external[actor - 1]![0] : sid}:${created}:${serial}`,
 			field: CoreField = flags & NAMED ? text(d) : uint(d),
 			column = model.scalarColumn(target, field);
+		const dead =
+			!column &&
+			version === 5 &&
+			flags & LAST &&
+			!model.index.has(target) &&
+			model.isDead(target);
+		if (dead)
+			return decodeDeadCompact(d, bytes, flags, requestId, [
+				docId,
+				sid,
+				clock,
+				skipped,
+				lamport,
+				external,
+				vv,
+			]);
 		if (!column)
 			throw new PulseError(
 				model.index.has(target)
@@ -252,6 +357,8 @@ export function decodeCompactSet(bytes: Uint8Array, model: Model): Update {
 					: "HISTORY_UNAVAILABLE",
 				"Compact write requires its target in a single-version typed document",
 			);
+		if (flags & LAST && column.versioned)
+			throw new PulseError("INCOMPATIBLE_DOCUMENT", "Versioned LAST");
 		// The run owns its value bytes; the caller keeps its frame.
 		let source: Uint8Array;
 		if (flags & INTEGER) {
@@ -294,9 +401,19 @@ export function decodeCompactSet(bytes: Uint8Array, model: Model): Update {
 				size +
 				(external.length + (clock > 1 ? 1 : 0)) * 16 +
 				docId.length * 2 +
-				40,
+				40 +
+				(skipped
+					? 4 + (clock - skipped > 1 ? 16 : 0) + docId.length * 2 + 40
+					: 0),
+			...(flags & LAST ? { last: true as const } : {}),
 		};
-		return { kind: 4, docId, requestId, vv, rows: runRows(run) };
+		requireRun(
+			run.expandedBytes <= MAX_LOG_BYTES,
+			"Expanded compact byte limit",
+		);
+		const rows = runRows(run);
+		if (skipped) rows.unshift(gapRow(docId, sid, clock - skipped, skipped));
+		return { kind: 4, docId, requestId, vv, rows };
 	} catch (error) {
 		if (error instanceof PulseError) throw error;
 		throw new PulseError("INVALID_MESSAGE", "Cannot decode compact write", {

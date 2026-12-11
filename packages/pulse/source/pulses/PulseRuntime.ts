@@ -2,6 +2,16 @@ import type { SynchronizationStatus } from "../connection/SynchronizationStatus.
 import { stateDeltaOf } from "../protocol/stateDeltas.js";
 import { scalarRunOf, readRunValues } from "../protocol/scalarRuns.js";
 import { sameScalarWrite } from "../protocol/stateExchange.js";
+import {
+	applyDecodedState,
+	classifyPatchHistory,
+	cloneModelState,
+	deadCompactOf,
+	decodeStateV7Frame,
+	isStateChunkFrame,
+	StateChunkAssembler,
+	type DecodedStateV7,
+} from "../protocol/stateCodec.js";
 import { Connection } from "../connection/Connection.js";
 import {
 	patchToRow,
@@ -22,7 +32,12 @@ import {
 import { prepareValue, type PreparedValue } from "../core/values.js";
 import { containsMap } from "../core/schema.js";
 import { PulseError, asPulseError } from "../protocol/errors.js";
-import { isGapRow, PatchLog } from "../protocol/PatchLog.js";
+import {
+	clockAt,
+	isGapRow,
+	MAX_LOG_BYTES,
+	PatchLog,
+} from "../protocol/PatchLog.js";
 import {
 	actorPoolOf,
 	leaseActor,
@@ -101,6 +116,7 @@ export function createRuntime(
 		definition.migrationChain,
 	);
 	const log = new PatchLog(id);
+	let chunkAssembler: StateChunkAssembler | undefined;
 	// A restore names a version: the root it builds is the document at that
 	// version, replayed from the journal. Rows being appended are validated
 	// before the journal has them, so they are counted in while they are.
@@ -323,7 +339,12 @@ export function createRuntime(
 		let applied: CorePatch[];
 		let batch: PulseChangeBatch | undefined;
 		if (!log.pendingCount) {
-			log.appendLocalPatch(patch, serialize);
+			log.appendLocalPatch(
+				patch,
+				serialize,
+				undefined,
+				classifyPatchHistory(patch, model),
+			);
 			beginChanges();
 			try {
 				model.apply(patch, hint);
@@ -345,24 +366,33 @@ export function createRuntime(
 			}
 		} else {
 			let patches: CorePatch[] = [patch];
+			let readyRows: PulsePatchRow[] = [];
 			let ready: PulsePatchRow[];
 			try {
-				ready = log.appendLocalPatch(patch, serialize, (all) => {
-					const rows = alive(all);
-					if (rows.length > 1) {
-						patches = rows.map((row) =>
-							row.sid === patch.sid && row.clock === patch.clock
-								? patch
-								: decode(row),
-						);
-						staging(all, () =>
-							model.validate(
-								patches,
-								new Map(rows.map((row, i) => [patches[i]!, row.dependencies])),
-							),
-						);
-					}
-				});
+				ready = log.appendLocalPatch(
+					patch,
+					serialize,
+					(all) => {
+						const rows = alive(all);
+						readyRows = rows;
+						if (rows.length > 1) {
+							patches = rows.map((row) =>
+								row.sid === patch.sid && row.clock === patch.clock
+									? patch
+									: decode(row),
+							);
+							staging(all, () =>
+								model.validate(
+									patches,
+									new Map(
+										rows.map((row, i) => [patches[i]!, row.dependencies]),
+									),
+								),
+							);
+						}
+					},
+					classifyPatchHistory(patch, model),
+				);
 			} catch (error) {
 				refused();
 				warnMigrationDrift(meta, error);
@@ -370,8 +400,12 @@ export function createRuntime(
 			}
 			beginChanges();
 			try {
-				for (const item of patches)
+				for (let i = 0; i < patches.length; i++) {
+					const item = patches[i]!;
+					if (readyRows[i] && classifyPatchHistory(item, model))
+						log.markHistory(readyRows[i]!);
 					model.apply(item, item === patch ? hint : undefined);
+				}
 				applied = patches;
 				for (const item of applied) bumpPatchRevisions(model, item);
 				markLoaded();
@@ -426,7 +460,7 @@ export function createRuntime(
 			value,
 			last,
 		);
-		log.appendLocalPatch(patch, serialize);
+		log.appendLocalPatch(patch, serialize, undefined, !last);
 		beginChanges();
 		let batch: PulseChangeBatch | undefined;
 		try {
@@ -676,7 +710,12 @@ export function createRuntime(
 						),
 					};
 					const next = annotations(latest, normalized, key);
-					if (signature(previous) === signature(next)) continue;
+					if (
+						signature(previous) === signature(next) &&
+						model.epoch(key, initialVersion) ===
+							model.epoch(key, model.maxVersion)
+					)
+						continue;
 					const prepared = model.normalize(
 						changes.get(key) ?? prepareValue(normalized[key]),
 						layout,
@@ -709,6 +748,79 @@ export function createRuntime(
 		}
 	};
 	let status: SynchronizationStatus = "idle";
+	const depsMap = (rows: PulsePatchRow[], patches: CorePatch[]) =>
+		new Map(rows.map((r, i) => [patches[i]!, r.dependencies]));
+	const applyDecoded = (decoded: DecodedStateV7) => {
+		let readyPatches: CorePatch[] = [];
+		let readyRows: PulsePatchRow[] = [];
+		const histPending: PulsePatchRow[] = [];
+		log.acceptStateSnapshot(
+			decoded,
+			(freshHistory, coveredPending, newlyReady) => {
+				// History-section rows are validated when they are replayed.
+				const pa = alive(coveredPending),
+					la = alive(newlyReady);
+				const pp = pa.map(decode);
+				readyRows = la;
+				readyPatches = la.map(decode);
+				if (!pp.length && !readyPatches.length) return;
+				const staged = new CoreModel(
+					model.chosenActor,
+					id,
+					kind,
+					definition.migrations.length + 1,
+					definition.compiledSchema,
+					definition.schemas,
+					definition.migrationChain,
+				);
+				cloneModelState(model, staged);
+				applyDecodedState(staged, decoded);
+				if (pp.length)
+					staging([...freshHistory, ...coveredPending], () =>
+						staged.validate(pp, depsMap(pa, pp), true),
+					);
+				for (let i = 0; i < pa.length; i++)
+					if (classifyPatchHistory(pp[i]!, staged)) histPending.push(pa[i]!);
+				if (readyPatches.length)
+					staging(newlyReady, () =>
+						staged.validate(readyPatches, depsMap(la, readyPatches)),
+					);
+				for (const row of histPending) log.markHistory(row);
+			},
+		);
+		const wasLoaded = meta.loaded;
+		beginChanges();
+		let batch: PulseChangeBatch | undefined;
+		try {
+			applyDecodedState(model, decoded);
+			if (decoded.root) {
+				activeRecorder?.recordReset();
+				if (model.root) bumpNodeRevision(model.root);
+			}
+			for (let i = 0; i < readyPatches.length; i++) {
+				const patch = readyPatches[i]!;
+				if (classifyPatchHistory(patch, model)) log.markHistory(readyRows[i]!);
+				model.apply(patch);
+				bumpPatchRevisions(model, patch);
+			}
+			markLoaded();
+			const migrated = migrate();
+			if (meta.subPulses) {
+				let resync =
+					(!wasLoaded && meta.loaded) || migrated || Boolean(decoded.root);
+				for (const patch of readyPatches) {
+					invalidatePatchRefs(model, patch);
+					if (!resync && patchTouchesSub(model, patch)) resync = true;
+				}
+				if (resync) meta.subPulses.sync(true);
+			}
+			batch = finishChanges();
+		} catch (error) {
+			abortChanges();
+			throw error;
+		}
+		notify(batch);
+	};
 	const meta: PulseMeta = {
 		id,
 		definition,
@@ -760,12 +872,71 @@ export function createRuntime(
 				/* Bookkeeping cannot be interrupted by an error hook. */
 			}
 		},
+		applyState(rawBytes) {
+			if (meta.deleted)
+				throw new PulseError("NOT_FOUND", "Document was permanently deleted");
+			fresh = [];
+			try {
+				context.assertActive();
+				const bytes = isStateChunkFrame(rawBytes)
+					? (chunkAssembler ??= new StateChunkAssembler()).feed(
+							rawBytes,
+							id,
+							MAX_LOG_BYTES - log.usedBytes,
+						)
+					: rawBytes;
+				if (!bytes) return;
+				const decoded = decodeStateV7Frame(bytes, model);
+				if (
+					decoded.baseVV.length > 0 &&
+					!vectorCovers(log.vector, decoded.baseVV)
+				)
+					throw new PulseError(
+						"HISTORY_UNAVAILABLE",
+						"Partial state requires an earlier causal base",
+					);
+				// A state the log covers brings only the history rows it lacks.
+				if (vectorCovers(log.vector, decoded.vv))
+					log.acceptStateSnapshot(decoded, () => {}, true);
+				else applyDecoded(decoded);
+			} catch (error) {
+				refused();
+				warnMigrationDrift(meta, error);
+				throw error;
+			}
+		},
 		applyRows(rows) {
 			if (meta.deleted)
 				throw new PulseError("NOT_FOUND", "Document was permanently deleted");
 			fresh = [];
 			try {
 				context.assertActive();
+				const dead = deadCompactOf(rows);
+				if (dead) {
+					const [, sid, clock, skipped, lamport, external] = dead;
+					if (
+						(clockAt(log.vector, sid) || 1) < clock - skipped ||
+						!vectorCovers(log.vector, external)
+					)
+						throw new PulseError(
+							"HISTORY_UNAVAILABLE",
+							"Compact dead-target write requires causal base",
+						);
+					if (clock < clockAt(log.vector, sid)) return;
+					applyDecoded({
+						docId: id,
+						vv: [[sid, clock + 1]],
+						baseVV: [],
+						lamport,
+						rootPartial: false,
+						rootGeneration: 0,
+						rootSchemaVersion: 0,
+						missingHistory: [],
+						historyRows: [],
+						stateBytes: 0,
+					});
+					return;
+				}
 				const delta = stateDeltaOf(rows);
 				if (delta) {
 					if (delta.schema !== model.schemaId) model.schemaFor(delta.schema);
@@ -862,6 +1033,7 @@ export function createRuntime(
 							model.validateScalarRun(run, values);
 						})
 					) {
+						if (column.versioned) for (const row of rows) log.markHistory(row);
 						const wasLoaded = meta.loaded;
 						const patch = new ScalarPatch(
 							run.sid,
@@ -871,6 +1043,7 @@ export function createRuntime(
 							run.target,
 							run.field,
 							values![run.count - 1]!,
+							run.last ? true : undefined,
 						);
 						beginChanges();
 						let batch: PulseChangeBatch | undefined;
@@ -901,14 +1074,28 @@ export function createRuntime(
 
 				if (rows.length === 1 && !log.pendingCount) {
 					const patch = decode(rows[0]!);
+					let covered = false;
 					// A known row comes back as a gap when its span covers more.
 					const ready = log.appendRemoteRows(rows, (available) => {
-						if (alive(available).length)
+						const live = alive(available);
+						if (live.length) {
+							covered = log.isBelowFrontier(live[0]!.sid, live[0]!.clock);
 							staging(available, () =>
-								model.validateSingle(patch, available[0]!.dependencies),
+								covered
+									? model.validate(
+											[patch],
+											new Map([[patch, live[0]!.dependencies]]),
+											true,
+										)
+									: model.validateSingle(patch, live[0]!.dependencies),
 							);
+						}
 					});
-					if (alive(ready).length) {
+					const readyAlive = alive(ready);
+					if (readyAlive.length) {
+						if (classifyPatchHistory(patch, model))
+							log.markHistory(readyAlive[0]!);
+						if (covered) return;
 						const wasLoaded = meta.loaded;
 						beginChanges();
 						let batch: PulseChangeBatch | undefined;
@@ -938,27 +1125,51 @@ export function createRuntime(
 				const decoded = new Map(
 					rows.map((row) => [`${row.sid}:${row.clock}`, decode(row)]),
 				);
-				let patches: CorePatch[] = [];
+				let livePatches: CorePatch[] = [];
+				let liveRows: PulsePatchRow[] = [];
+				let backfillPatches: CorePatch[] = [];
+				let backfillRows: PulsePatchRow[] = [];
 				const ready = log.appendRemoteRows(rows, (all) => {
 					const available = alive(all);
-					patches = available.map(
-						(row) => decoded.get(`${row.sid}:${row.clock}`) ?? decode(row),
-					);
-					staging(all, () =>
-						model.validate(
-							patches,
-							new Map(
-								available.map((row, i) => [patches[i]!, row.dependencies]),
+					livePatches = [];
+					liveRows = [];
+					backfillPatches = [];
+					backfillRows = [];
+					for (const row of available) {
+						const patch = decoded.get(`${row.sid}:${row.clock}`) ?? decode(row);
+						if (log.isBelowFrontier(row.sid, row.clock)) {
+							backfillRows.push(row);
+							backfillPatches.push(patch);
+						} else {
+							liveRows.push(row);
+							livePatches.push(patch);
+						}
+					}
+					if (backfillPatches.length)
+						staging(all, () =>
+							model.validate(
+								backfillPatches,
+								depsMap(backfillRows, backfillPatches),
+								true,
 							),
-						),
-					);
+						);
+					if (livePatches.length)
+						staging(all, () =>
+							model.validate(livePatches, depsMap(liveRows, livePatches)),
+						);
 				});
+				for (let i = 0; i < backfillPatches.length; i++)
+					if (classifyPatchHistory(backfillPatches[i]!, model))
+						log.markHistory(backfillRows[i]!);
 				const wasLoaded = meta.loaded;
-				if (ready.length) {
+				if (ready.length && livePatches.length) {
 					beginChanges();
 					let batch: PulseChangeBatch | undefined;
 					try {
-						for (const patch of patches) {
+						for (let i = 0; i < livePatches.length; i++) {
+							const patch = livePatches[i]!;
+							if (classifyPatchHistory(patch, model))
+								log.markHistory(liveRows[i]!);
 							model.apply(patch);
 							bumpPatchRevisions(model, patch);
 						}
@@ -966,7 +1177,7 @@ export function createRuntime(
 						const migrated = migrate();
 						if (meta.subPulses) {
 							let resync = (!wasLoaded && meta.loaded) || migrated;
-							for (const patch of patches) {
+							for (const patch of livePatches) {
 								invalidatePatchRefs(model, patch);
 								if (!resync && patchTouchesSub(model, patch)) resync = true;
 							}

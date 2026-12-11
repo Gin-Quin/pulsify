@@ -14,6 +14,9 @@ import {
 } from "../core/operations.js";
 import { PulseError } from "../protocol/errors.js";
 import { MAX_PATCH_BYTES, MAX_RANGE_MARKS } from "../protocol/limits.js";
+import { BATCH_VERSION, decodeBatchMessage } from "../protocol/batchCodec.js";
+import { STATE_V7_VERSION } from "../protocol/stateCodec.js";
+import { OPERATIONS_VERSION } from "../protocol/versions.js";
 import { randomActor } from "./actors.js";
 import { destroyPulse, type Pulse, type PulseSnapshot } from "./Pulse.js";
 import type {
@@ -24,6 +27,7 @@ import { getPulseMeta, type PulseMeta } from "./PulseMeta.js";
 import { createPulseScope, defaultPulseOptions } from "./PulseOptions.js";
 import {
 	orderRows,
+	replayStep,
 	restoreSourceOf,
 	type ReplayStep as Step,
 } from "./PulseReplay.js";
@@ -77,18 +81,33 @@ function replica(meta: PulseMeta): CoreModel {
 /** The transactions the journal holds, in the order every replica gives them. */
 // ponytail: decodes the whole journal on every call; cache the order per
 // journal size if a history panel on a long document needs it.
-function timeline(meta: PulseMeta, model: CoreModel): Step[] {
+function timeline(
+	meta: PulseMeta,
+	model: CoreModel,
+	fieldOnly = false,
+): Step[] {
 	const log = meta.log;
-	if (!vectorCovers(log.historyVector, log.vector))
+	if (
+		log.hasMissingVersionedHistory ||
+		(!fieldOnly && !vectorCovers(log.historyVector, log.vector))
+	)
 		throw new PulseError(
 			"HISTORY_UNAVAILABLE",
 			"This pulse holds a state without its history: call recoverPulseHistory first",
 		);
+	// A field's replay skips the rows without history: what they made is
+	// absent there, like a dead node.
+	if (fieldOnly && log.hasStateCoverage)
+		for (const [sid, clock] of log.vector) model.stateCoverage.set(sid, clock);
 	// The journal also holds rows that wait for what they depend on: they
 	// are no part of the document yet.
 	const applied = new Map(log.vector);
+	const rows =
+		fieldOnly && log.hasStateCoverage
+			? log.borrowHistoryRows()
+			: log.borrowMissing([], fieldOnly);
 	return orderRows(
-		log.missing([]).filter((row) => row.clock < (applied.get(row.sid) ?? 0)),
+		rows.filter((row) => row.clock < (applied.get(row.sid) ?? 0)),
 		model,
 	);
 }
@@ -144,7 +163,7 @@ function replay(model: CoreModel, step: Step): void {
 		)
 	)
 		step.migration = true;
-	model.apply(step.patch);
+	replayStep(model, step);
 }
 
 /**
@@ -206,7 +225,7 @@ export function getPulseHistory(
 	let signature = "",
 		last: unknown,
 		written = false;
-	for (const step of timeline(meta, model)) {
+	for (const step of timeline(meta, model, true)) {
 		replay(model, step);
 		let node: CoreNode | undefined = model.root;
 		for (let i = 0; node && i < path.length - 1; i++)
@@ -365,16 +384,46 @@ export function openPulseSnapshot<Definition extends AnyPulseDefinition>(
 	id: string,
 	frames: readonly Uint8Array[],
 ): Pulse<ModelFromDefinition<Definition>> {
-	// Every row at once: migrations run on the whole copy, not on what a
-	// first frame happens to hold.
-	const rows: PulsePatchRow[] = [];
-	for (const bytes of frames) {
-		const message = decodeMessage(bytes);
-		if (message.docId !== id || !("rows" in message))
-			throw new PulseError("INVALID_MESSAGE", "Expected document update");
-		for (const row of message.rows) rows.push(row);
+	const hasStateV7 = frames.some(
+		(bytes) => bytes[0] === STATE_V7_VERSION && bytes[1] === OPERATIONS_VERSION,
+	);
+	let pulse: Pulse<any>;
+	if (hasStateV7) {
+		pulse = detached(definition, id, []);
+		const meta = getPulseMeta(pulse);
+		try {
+			for (const bytes of frames) {
+				if (bytes[0] === STATE_V7_VERSION && bytes[1] === OPERATIONS_VERSION)
+					meta.applyState(bytes);
+				else {
+					const message =
+						bytes[0] === BATCH_VERSION && bytes[1] === OPERATIONS_VERSION
+							? decodeBatchMessage(bytes)
+							: decodeMessage(bytes);
+					if (message.docId !== id || !("rows" in message))
+						throw new PulseError("INVALID_MESSAGE", "Expected document update");
+					meta.applyRows(message.rows);
+				}
+			}
+		} catch (error) {
+			destroyPulse(pulse);
+			throw error;
+		}
+	} else {
+		// Every row at once: migrations run on the whole copy, not on what a
+		// first frame happens to hold.
+		const rows: PulsePatchRow[] = [];
+		for (const bytes of frames) {
+			const message =
+				bytes[0] === BATCH_VERSION && bytes[1] === OPERATIONS_VERSION
+					? decodeBatchMessage(bytes)
+					: decodeMessage(bytes);
+			if (message.docId !== id || !("rows" in message))
+				throw new PulseError("INVALID_MESSAGE", "Expected document update");
+			for (const row of message.rows) rows.push(row);
+		}
+		pulse = detached(definition, id, rows);
 	}
-	const pulse = detached(definition, id, rows);
 	const meta = getPulseMeta(pulse);
 	if (!meta.loaded || meta.log.pendingCount) {
 		destroyPulse(pulse);

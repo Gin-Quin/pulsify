@@ -44,6 +44,7 @@ export type PulseMeta = {
 	/** Drop what was computed for a restore that is not written after all. */
 	forgetRestore(version: PulseVersionVector): void;
 	applyRows(rows: PulsePatchRow[]): void;
+	applyState(bytes: Uint8Array): void;
 	/**
 	 * An endpoint said these actors belong to another account: stop writing
 	 * under the pulse's actor if it is one of them.

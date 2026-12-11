@@ -21,6 +21,7 @@ import {
 	type PulseVersionVector,
 } from "../connection/PulseVersionVector.js";
 import { MAX_RANGE_MARKS } from "../protocol/limits.js";
+import { parseNodeId } from "../protocol/compactSet.js";
 import { MigrationDriftError, PulseError } from "../protocol/errors.js";
 import {
 	migrationVersion,
@@ -64,6 +65,8 @@ export type CoreEntry = {
 	value: unknown;
 	child: CoreNode | undefined;
 	deleted: boolean;
+	/** Transaction `[sid, clock]` that deleted this entry, for partial state deltas. */
+	deletedBy?: readonly [number, number];
 	children: CoreEntry[];
 	marks: Map<string, { stamp: Stamp; value: unknown }>;
 };
@@ -94,8 +97,9 @@ const emptyStampMap = new Map<string, Stamp>();
 const emptyEntryMap = new Map<string, CoreEntry>();
 const emptyEntryArray: CoreEntry[] = [];
 /** Unformatted characters share one empty map until `mark` writes to them. */
-const emptyMarks = new Map<string, { stamp: Stamp; value: unknown }>();
+export const emptyMarks = new Map<string, { stamp: Stamp; value: unknown }>();
 const emptyPathSet: ReadonlySet<string> = new Set();
+const emptyBumps: readonly [CoreNode, number][] = [];
 export class CoreNode {
 	private moveMap: Map<string, CoreEntry> | undefined;
 	get moves(): ReadonlyMap<string, CoreEntry> {
@@ -121,8 +125,9 @@ export class CoreNode {
 		public readonly data: any,
 		public layout: PulseLayout | undefined,
 		public readonly initialStamp: Stamp,
+		wireLayout?: PulseLayout,
 	) {
-		this.wireLayout = layout;
+		this.wireLayout = wireLayout ?? layout;
 		const object = kind === "object";
 		this.stamps = object ? new Map() : emptyStampMap;
 		this.entries = object ? emptyEntryMap : new Map();
@@ -180,13 +185,24 @@ export class CoreNode {
 		}
 		return set.has(position);
 	}
+	resetTreeCache(): void {
+		this.treeVersion++;
+		this.treePositionSet = undefined;
+	}
 	readonly wireLayout: PulseLayout | undefined;
 }
 export const managedFields = new Set(["id", "kind", "version", "generation"]);
-const newer = (a: Stamp, b?: Stamp): boolean =>
+export const newer = (a: Stamp, b?: Stamp): boolean =>
 	!b ||
 	a[0] > b[0] ||
 	(a[0] === b[0] && (a[1] > b[1] || (a[1] === b[1] && a[2] > b[2])));
+/** Sibling order, newest first: in one transaction, the later operation first. */
+export const entryBefore = (a: CoreEntry, b: CoreEntry): boolean =>
+	newer(a.stamp, b.stamp) ||
+	(a.stamp[0] === b.stamp[0] &&
+		a.stamp[1] === b.stamp[1] &&
+		a.stamp[2] === b.stamp[2] &&
+		parseNodeId(a.id)![2] > parseNodeId(b.id)![2]);
 const keyPath = (path: readonly string[]) => JSON.stringify(path);
 const generationOf = (root: unknown): number =>
 	((root as Record<string, unknown>)["generation"] as number | undefined) ?? 0;
@@ -204,6 +220,10 @@ export function counterValue(node: CoreNode): number {
 /** ID-addressed LWW object registers and an RGA sequence. Scalars live inline. */
 export class CoreModel {
 	readonly index: Map<string, CoreNode> = new Map();
+	/** Exclusive per-actor clocks covered by state snapshots (Rule 1). */
+	readonly stateCoverage: Map<number, number> = new Map();
+	/** Transactions whose operations hit a dead target; their absent creations are dead. */
+	readonly deadTxs: Set<string> = new Set();
 	root: CoreNode | undefined;
 	lamport = 0;
 	/** The local actor; 0 until `chooseActor` picks it, at the first local write. */
@@ -328,11 +348,142 @@ export class CoreModel {
 			incomingSnapshot,
 		);
 	}
+	private readonly epochs = new Map<string, number[]>();
+	/**
+	 * How many times the migrations up to a version changed, under a root
+	 * field, what cannot be retyped in place: its locks and its tuples. Each
+	 * such migration rewrites the field, and what was written before loses.
+	 */
+	epoch(key: string, version: number): number {
+		let counts = this.epochs.get(key);
+		if (!counts) {
+			// ponytail: per document; share it per definition if that ever shows.
+			this.epochs.set(key, (counts = [0, 0]));
+			let before = fixedShape(this.schemaAtVersion(1)?.root, key);
+			for (let v = 2; v <= this.maxVersion; v++) {
+				const shape = fixedShape(this.schemaAtVersion(v)?.root, key);
+				counts[v] = counts[v - 1]! + Number(shape !== before);
+				before = shape;
+			}
+		}
+		return counts[version] ?? 0;
+	}
+	/**
+	 * How far a write of a root field, made in a schema version, is ahead of
+	 * this replica: a root field is won by its epoch, then by its stamp.
+	 */
+	ahead(node: CoreNode, key: string, version: number): number {
+		// A write of the replica's own version, the common one, is level with it.
+		return version !== this.rootSchemaVersion &&
+			node === this.root &&
+			this.maxVersion > 1 &&
+			!managedFields.has(key)
+			? this.epoch(key, version) - this.epoch(key, this.rootSchemaVersion)
+			: 0;
+	}
 	private schemaAtVersion(version: number): CompiledPulseSchema | undefined {
 		return version === this.maxVersion &&
 			!Object.hasOwn(this.schemas, version - 1)
 			? this.compiled
 			: this.schemas[version - 1];
+	}
+	/** Rule 1: a node ID is dead iff it is absent from `index` and its tx is covered. */
+	isDead(id: string, extraDeadTxs?: ReadonlySet<string>): boolean {
+		if (this.index.has(id)) return false;
+		const parts = parseNodeId(id);
+		if (!parts) return false;
+		if ((this.stateCoverage.get(parts[0]) ?? 0) > parts[1]) return true;
+		const tx = `${parts[0]}:${parts[1]}`;
+		return this.deadTxs.has(tx) || Boolean(extraDeadTxs?.has(tx));
+	}
+	private layoutRefs: Map<PulseLayout, [number, number]> | undefined;
+	layoutRef(layout: PulseLayout | undefined): [number, number] {
+		if (!layout) return [0, 0];
+		if (!this.layoutRefs) {
+			this.layoutRefs = new Map();
+			for (let v = this.maxVersion; v >= 1; v--) {
+				const compiled = this.schemaAtVersion(v);
+				if (!compiled) continue;
+				for (const item of compiled.layouts)
+					if (!this.layoutRefs.has(item))
+						this.layoutRefs.set(item, [v, item.id]);
+			}
+		}
+		const ref = this.layoutRefs.get(layout);
+		if (!ref) throw new PulseError("INCOMPATIBLE_DOCUMENT", "Unknown layout");
+		return ref;
+	}
+	lookupLayout(
+		schemaVersion: number,
+		layoutId: number,
+	): PulseLayout | undefined {
+		if (schemaVersion === 0) {
+			if (layoutId !== 0)
+				throw new PulseError("INVALID_MESSAGE", "Invalid generic layout ID");
+			return undefined;
+		}
+		if (schemaVersion < 1 || schemaVersion > this.maxVersion)
+			throw new PulseError(
+				"INCOMPATIBLE_DOCUMENT",
+				"State requires an unknown schema version",
+			);
+		const compiled = this.schemaAtVersion(schemaVersion);
+		const layout = compiled?.layouts[layoutId];
+		if (!layout)
+			throw new PulseError("INVALID_MESSAGE", "Unknown layout ID in state");
+		return layout;
+	}
+	rootLayoutAt(version: number): PulseLayout | undefined {
+		return version > 0 ? this.schemaAtVersion(version)?.root : undefined;
+	}
+	getRootState() {
+		return {
+			root: this.root,
+			stamp: this.rootStamp,
+			generation: this.rootGeneration,
+			schemaVersion: this.rootSchemaVersion,
+		};
+	}
+	setRootState(
+		root: CoreNode,
+		stamp: Stamp,
+		generation: number,
+		schemaVersion: number,
+	): void {
+		this.root = root;
+		this.rootStamp = stamp;
+		this.rootGeneration = generation;
+		this.rootSchemaVersion = schemaVersion;
+	}
+	retypeRoot(version: number): void {
+		if (!this.root) return;
+		const compiled = this.schemaAtVersion(version);
+		if (compiled)
+			this.retype(
+				this.root,
+				compiled.root,
+				this.schemaAtVersion(this.rootSchemaVersion)?.root,
+			);
+		this.rootSchemaVersion = version;
+	}
+	syncSequence(node: CoreNode): void {
+		if (node.kind === "text") this.syncText(node);
+		else this.syncArray(node);
+	}
+	adoptNode(parent: CoreNode, key: string, child: CoreNode | undefined): void {
+		this.adopt(parent, key, child);
+		// What a state of another schema brings is typed like what a row builds.
+		const layout = child?.layout;
+		if (layout && this.compiled?.layouts[layout.id] !== layout)
+			this.carry(
+				parent,
+				key,
+				child!,
+				this.authorLayout(
+					parent,
+					this.schemaAtVersion(this.layoutRef(layout)[0]),
+				),
+			);
 	}
 	decodeEncoding(id: string): ValueEncoding {
 		const compiled = this.schemaFor(id);
@@ -409,7 +560,7 @@ export class CoreModel {
 			? key
 			: (node.layout?.fieldsByKey.get(key)?.id ?? key);
 	}
-	fieldKey(node: CoreNode, field: CoreField): string {
+	fieldKey(node: CoreNode, field: CoreField, layout = node.layout): string {
 		// A counter's field is the actor that owns the count.
 		const key =
 			typeof field === "number"
@@ -421,7 +572,7 @@ export class CoreModel {
 		if (typeof field === "string") {
 			assertKey(key);
 			// A map key has one spelling, so "01" can never shadow 1.
-			node.layout?.key?.decode(key);
+			layout?.key?.decode(key);
 		}
 		return key;
 	}
@@ -732,11 +883,13 @@ export class CoreModel {
 		key: string,
 		remove: boolean,
 		value?: unknown,
+		covered = false,
 	): void {
 		const role = node.layout?.treeRole;
 		if (
 			role === "location" ||
-			(role === "tree" && (remove || !key || Object.hasOwn(node.data, key))) ||
+			(role === "tree" &&
+				(remove || !key || (!covered && Object.hasOwn(node.data, key)))) ||
 			(role === "node" && (remove || (key === "deleted" && value !== true)))
 		)
 			throw new PulseError(
@@ -861,8 +1014,10 @@ export class CoreModel {
 	validate(
 		patches: readonly CorePatch[],
 		dependencies: ReadonlyMap<CorePatch, PulseVersionVector>,
+		covered = false,
 	): void {
 		if (
+			!covered &&
 			this.maxVersion === 1 &&
 			this.validateScalarWrites(patches, dependencies)
 		)
@@ -871,6 +1026,7 @@ export class CoreModel {
 		const sequences = new Map<string, Set<string>>();
 		const treeKeys = new Map<string, Set<string>>();
 		const positions = new Set<string>();
+		const deadBatchTxs = new Set<string>();
 		const versions = new Map<string, { value: number; stamp: Stamp }>();
 		let root = this.root;
 		let rootStamp = this.rootStamp;
@@ -880,6 +1036,8 @@ export class CoreModel {
 			const deps = new Map(dependencies.get(patch));
 			const stamp: Stamp = [patch.lamport, patch.sid, patch.clock];
 			const treePositions = new Set<string>();
+			// The roots whose version this patch writes: any root, current or not.
+			let bumps: [CoreNode, number][] | undefined;
 			for (const [actor, clock] of deps) {
 				void actor;
 				if (clock < 1)
@@ -892,6 +1050,8 @@ export class CoreModel {
 				value: PreparedValue,
 				layout: PulseLayout | undefined,
 				documentRoot = false,
+				parent?: CoreNode,
+				place?: string,
 			) => {
 				const nodes = new Map<string, CoreNode>();
 				const built = this.build(
@@ -904,7 +1064,13 @@ export class CoreModel {
 					documentRoot,
 					true,
 				);
-				for (const [key, node] of nodes) known.set(key, node);
+				// Its place, which a later row of another schema is typed from.
+				if (built.child && parent) {
+					built.child.parent = parent;
+					built.child.parentKey = place;
+				}
+				for (const [key, node] of nodes)
+					if (!covered || !this.index.has(key)) known.set(key, node);
 				builds.push({ ...built, nodes, serialEnd: serial });
 				return built;
 			};
@@ -931,7 +1097,17 @@ export class CoreModel {
 						"Operation reference is not causally covered",
 					);
 			};
+			// What an operation declares it allocates is what it allocates.
+			let from = 0,
+				declared: number | undefined;
+			const allocated = () => {
+				if (declared !== undefined && serial - from !== declared)
+					throw new PulseError("INVALID_MESSAGE", "Wrong declared serials");
+			};
 			for (const op of patch.ops) {
+				allocated();
+				from = serial;
+				declared = op.serials;
 				if (op.kind === 0) {
 					this.validateRoot(op.value.value, patch.schema);
 					for (const paths of [op.value.constants, op.value.texts])
@@ -978,12 +1154,25 @@ export class CoreModel {
 							"INVALID_MESSAGE",
 							"A restore names a version its writer had",
 						);
-					const restored = this.restored(op);
-					if (!restored)
+					let restored: ReturnType<CoreModel["restored"]>;
+					try {
+						restored = this.restored(op);
+					} catch (error) {
+						if (
+							covered &&
+							error instanceof PulseError &&
+							error.code === "HISTORY_UNAVAILABLE"
+						)
+							continue;
+						throw error;
+					}
+					if (!restored) {
+						if (covered) continue;
 						throw new PulseError(
 							"INVALID_MESSAGE",
 							"There is no document at the restored version",
 						);
+					}
 					this.validateRoot(restored.value.value);
 					const created = build(restored.value, restored.layout, true);
 					if (!created.child || created.child.kind !== "object")
@@ -1007,12 +1196,57 @@ export class CoreModel {
 				}
 				reference(op.target);
 				const target = known.get(op.target) ?? this.index.get(op.target);
-				if (!target)
-					throw new PulseError("INVALID_MESSAGE", "Unknown operation target");
+				if (!target) {
+					if (!this.isDead(op.target, deadBatchTxs))
+						throw new PulseError("INVALID_MESSAGE", "Unknown operation target");
+					if (
+						op.kind === 1 &&
+						op.last &&
+						(op.value.constants.length || op.value.texts.length)
+					)
+						throw new PulseError(
+							"INVALID_MESSAGE",
+							"A last-value write holds a plain value",
+						);
+					if (op.kind === 3) {
+						if (op.after) reference(op.after);
+						for (const entry of op.deletes) reference(entry);
+					} else if (op.kind === 4) reference(op.entry);
+					else if (op.kind === 6) {
+						for (const entry of op.entries) reference(entry);
+						if (op.after) reference(op.after);
+					} else if (op.kind === 12) {
+						if (op.after) reference(op.after);
+						if (
+							typeof op.text !== "string" ||
+							!op.text.length ||
+							!op.text.isWellFormed()
+						)
+							throw new PulseError("INVALID_MESSAGE", "Invalid text insertion");
+					} else if (op.kind === 13) {
+						ranged += op.count;
+						if (!(ranged <= MAX_RANGE_MARKS))
+							throw new PulseError("INVALID_MESSAGE", "Invalid entry range");
+						for (const entry of expandEntryRange(op.first, op.count))
+							reference(entry);
+					} else if (op.kind === 5) {
+						if (op.count !== undefined) {
+							ranged +=
+								op.count * Math.max(1, Object.keys(op.attributes).length);
+							if (!(ranged <= MAX_RANGE_MARKS))
+								throw new PulseError("INVALID_MESSAGE", "Invalid entry range");
+						}
+						for (const entry of attributeEntries(op)) reference(entry);
+					}
+					serial += op.serials ?? this.deadSerials(op, stamp);
+					deadBatchTxs.add(`${patch.sid}:${patch.clock}`);
+					continue;
+				}
+				const operationLayout = this.authorLayout(target, patchSchema);
 				if (op.kind === 1 || op.kind === 2) {
 					if (target.kind !== "object")
 						throw new PulseError("INVALID_MESSAGE", "Expected object target");
-					const key = this.fieldKey(target, op.field);
+					const key = this.fieldKey(target, op.field, operationLayout);
 					if (target.layout?.counter)
 						this.assertCount(
 							op.field,
@@ -1024,11 +1258,12 @@ export class CoreModel {
 						key,
 						op.kind === 2,
 						op.kind === 1 ? op.value.value : undefined,
+						covered,
 					);
 					if (target.layout?.tree) {
 						let keys = treeKeys.get(target.id);
 						if (!keys) treeKeys.set(target.id, (keys = new Set()));
-						if (keys.has(key) || Object.hasOwn(target.data, key))
+						if (keys.has(key) || (!covered && Object.hasOwn(target.data, key)))
 							throw new PulseError(
 								"INVALID_MESSAGE",
 								"Tree node IDs cannot be replaced",
@@ -1066,7 +1301,7 @@ export class CoreModel {
 							typeof position !== "string" ||
 							!position.endsWith(suffix) ||
 							treePositions.has(position) ||
-							tree?.hasTreePosition(position)
+							(!covered && tree?.hasTreePosition(position))
 						)
 							throw new PulseError(
 								"INVALID_MESSAGE",
@@ -1074,7 +1309,9 @@ export class CoreModel {
 							);
 						treePositions.add(position);
 					}
-					if (target === root && managedFields.has(key)) {
+					// Any root carries the managed fields, current or not.
+					const metadata = !target.parent && managedFields.has(key);
+					if (metadata) {
 						if (
 							key !== "version" ||
 							op.kind !== 1 ||
@@ -1097,18 +1334,20 @@ export class CoreModel {
 								op.value.value as number,
 								"Migration patch identity does not match its target version",
 							);
+						(bumps ??= []).push([target, op.value.value as number]);
 					}
+					// What is constant is what the author's schema says is.
 					if (
 						!managedFields.has(key) &&
-						(target.layout?.constant ||
-							target.layout?.fieldsByKey.get(key)?.constant ||
-							(isKeyed(target.layout) && target.layout.element?.constant))
+						(operationLayout?.constant ||
+							operationLayout?.fieldsByKey.get(key)?.constant ||
+							(isKeyed(operationLayout) && operationLayout.element?.constant))
 					) {
 						const version = patch.ops.find(
 							(change) =>
 								change.kind === 1 &&
-								change.target === root?.id &&
-								this.fieldKey(root!, change.field) === "version",
+								change.target === target.id &&
+								this.fieldKey(target, change.field) === "version",
 						);
 						const next =
 							version?.kind === 1 ? (version.value.value as number) : 0;
@@ -1126,10 +1365,11 @@ export class CoreModel {
 							patchSchema?.layoutAt([key], target.data)?.constant ??
 							false;
 						const concurrent =
+							covered ||
 							next > prior.value ||
 							(deps.get(prior.stamp[1]) ?? 0) <= prior.stamp[2];
 						const captured =
-							target === root &&
+							!target.parent &&
 							op.kind === 1 &&
 							op.value.constants.some((path) => path.length === 0) &&
 							Number.isSafeInteger(next) &&
@@ -1144,17 +1384,12 @@ export class CoreModel {
 								"Cannot mutate a constant field",
 							);
 					}
-					const operationLayout =
-						target === root
-							? resolveLayout(patchSchema?.root, target.data)
-							: target.layout;
 					if (
 						operationLayout?.kind === "object" &&
 						!operationLayout.fieldsByKey.has(key) &&
-						!(target === root && managedFields.has(key))
+						!metadata
 					)
 						throw new PulseError("INVALID_MESSAGE", "Unknown schema property");
-					const metadata = target === root && managedFields.has(key);
 					const fieldLayout = metadata
 						? undefined
 						: (operationLayout?.fieldsByKey.get(key)?.layout ??
@@ -1170,6 +1405,9 @@ export class CoreModel {
 										operationLayout?.fieldsByKey.get(key) ?? fieldLayout,
 									),
 							fieldLayout,
+							false,
+							target,
+							key,
 						);
 						// Its row is deleted once replaced: nothing may address into it.
 						if (
@@ -1213,7 +1451,7 @@ export class CoreModel {
 						)
 							throw new PulseError("INVALID_MESSAGE", "Invalid text insertion");
 					} else if (op.kind === 13) {
-						if (target.layout?.kind === "tuple")
+						if (operationLayout?.kind === "tuple")
 							throw new PulseError(
 								"INVALID_MESSAGE",
 								"Tuple cardinality is fixed",
@@ -1239,7 +1477,7 @@ export class CoreModel {
 						}
 						for (const entry of attributeEntries(op)) checkEntry(entry);
 					}
-					if (op.kind === 3 && target.layout?.kind === "tuple")
+					if (op.kind === 3 && operationLayout?.kind === "tuple")
 						throw new PulseError(
 							"INVALID_MESSAGE",
 							"Tuple cardinality is fixed",
@@ -1247,7 +1485,7 @@ export class CoreModel {
 					if (op.kind === 6) {
 						if (
 							target.kind !== "array" ||
-							target.layout?.kind === "tuple" ||
+							operationLayout?.kind === "tuple" ||
 							!op.entries.length ||
 							new Set(op.entries).size !== op.entries.length ||
 							op.entries.some(isPosition)
@@ -1279,10 +1517,14 @@ export class CoreModel {
 									"INVALID_MESSAGE",
 									"Text entries must be single Unicode characters",
 								);
-							added.add(id());
+							const entry = id();
+							added.add(entry);
 							build(
 								value,
-								target.kind === "text" ? undefined : target.layout?.element,
+								target.kind === "text" ? undefined : operationLayout?.element,
+								false,
+								target,
+								entry,
 							);
 						}
 					}
@@ -1291,7 +1533,7 @@ export class CoreModel {
 						if (!added) sequences.set(target.id, (added = new Set()));
 						for (let i = 0; i < chars.length; i++) added.add(id());
 						if (op.attributes !== undefined) {
-							if (target.layout?.plainText && patch.schema === this.schemaId)
+							if (operationLayout?.plainText)
 								throw new PulseError(
 									"INVALID_MESSAGE",
 									"Formatting requires rich text",
@@ -1318,20 +1560,16 @@ export class CoreModel {
 								"INVALID_MESSAGE",
 								"Use text insert and delete",
 							);
-						const layout =
-							target.layout?.kind === "tuple"
-								? target.layout.elements?.[
-										target.order.findIndex((entry) => entry.id === op.entry)
-									]
-								: target.layout?.element;
-						build(op.value, layout);
+						build(
+							op.value,
+							childLayout(target, op.entry, operationLayout),
+							false,
+							target,
+							op.entry,
+						);
 					}
 					if (op.kind === 5) {
-						// A patch of another schema version may predate a plain text.
-						if (
-							target.kind !== "text" ||
-							(target.layout?.plainText && patch.schema === this.schemaId)
-						)
+						if (target.kind !== "text" || operationLayout?.plainText)
 							throw new PulseError(
 								"INVALID_MESSAGE",
 								"Formatting requires rich text",
@@ -1349,26 +1587,19 @@ export class CoreModel {
 					}
 				}
 			}
-			if (root)
-				for (const op of patch.ops) {
-					if (
-						op.kind !== 1 ||
-						op.target !== root.id ||
-						this.fieldKey(root, op.field) !== "version"
-					)
-						continue;
-					const previous = versions.get(root.id) ?? {
-						value: root.data.version as number,
-						stamp: root.stamps.get("version") ?? root.initialStamp,
-					};
-					const value = op.value.value as number;
-					if (
-						value > previous.value ||
-						(value === previous.value && newer(stamp, previous.stamp))
-					)
-						versions.set(root.id, { value, stamp });
-				}
-			this.planned.set(patch, builds);
+			allocated();
+			for (const [root, value] of bumps ?? emptyBumps) {
+				const previous = versions.get(root.id) ?? {
+					value: root.data.version as number,
+					stamp: root.stamps.get("version") ?? root.initialStamp,
+				};
+				if (
+					value > previous.value ||
+					(value === previous.value && newer(stamp, previous.stamp))
+				)
+					versions.set(root.id, { value, stamp });
+			}
+			if (!covered) this.planned.set(patch, builds);
 		}
 	}
 	/** Narrow run eligibility: scalar object fields with an unchanged v1 schema. */
@@ -1588,6 +1819,10 @@ export class CoreModel {
 	}
 	apply(patch: CorePatch, hint?: number): void {
 		const patchSchema = this.schemaFor(patch.schema);
+		const patchVersion =
+			this.maxVersion > 1
+				? this.schemas.indexOf(patchSchema) + 1 || this.maxVersion
+				: 1;
 		this.lamport = Math.max(this.lamport, patch.lamport);
 		// The raw fields: applying remote rows must not choose the actor.
 		if (patch.sid === this.actor)
@@ -1603,7 +1838,15 @@ export class CoreModel {
 			!single.value.texts.length &&
 			(single.value.value === null || typeof single.value.value !== "object")
 		) {
-			const node = this.index.get(single.target)!;
+			const node = this.index.get(single.target);
+			if (!node) {
+				if (this.isDead(single.target)) {
+					this.deadTxs.add(`${patch.sid}:${patch.clock}`);
+					this.planned.delete(patch);
+					return;
+				}
+				throw new PulseError("INVALID_MESSAGE", "Unknown operation target");
+			}
 			const key = this.fieldKey(node, single.field);
 			const layout = this.layoutField(node, key);
 			// A number assigned to a counter field builds its node below.
@@ -1645,21 +1888,29 @@ export class CoreModel {
 			value: PreparedValue,
 			layout: PulseLayout | undefined,
 			documentRoot = false,
+			parent?: CoreNode,
+			place?: string,
 		) => {
 			const staged = planned?.[builtIndex++];
-			if (!staged)
-				return this.build(
-					value,
-					id,
-					stamp,
-					layout,
-					this.index,
-					false,
-					documentRoot,
-				);
-			serial = staged.serialEnd;
-			for (const [key, node] of staged.nodes) this.index.set(key, node);
-			return staged;
+			if (staged) {
+				serial = staged.serialEnd;
+				for (const [key, node] of staged.nodes) this.index.set(key, node);
+				return staged;
+			}
+			const built = this.build(
+				value,
+				id,
+				stamp,
+				layout,
+				this.index,
+				false,
+				documentRoot,
+			);
+			if (built.child && parent) {
+				built.child.parent = parent;
+				built.child.parentKey = place;
+			}
+			return built;
 		};
 		let dirtyText: CoreNode | undefined;
 		let dirtyTexts: Set<CoreNode> | undefined;
@@ -1684,7 +1935,13 @@ export class CoreModel {
 				this.syncArray(target);
 			}
 		};
+		// The author's own allocations, which it may have to declare.
+		const starts =
+			patch.sid === this.actor && patch.ops.length > 1
+				? ([] as number[])
+				: undefined;
 		for (const op of patch.ops) {
+			starts?.push(serial);
 			if (op.kind === 0) {
 				const built = build(op.value, patchSchema?.root, true);
 				const generation = generationOf(built.value);
@@ -1738,19 +1995,25 @@ export class CoreModel {
 					this.remove(
 						text,
 						deleted.map((index) => entries[index]!.id),
+						stamp,
 					);
 					this.syncText(text);
 				}
 				continue;
 			}
-			const node = this.index.get(op.target)!;
+			const node = this.index.get(op.target);
+			if (!node) {
+				if (this.isDead(op.target)) {
+					this.deadTxs.add(`${patch.sid}:${patch.clock}`);
+					serial += op.serials ?? this.deadSerials(op, stamp);
+					continue;
+				}
+				throw new PulseError("INVALID_MESSAGE", "Unknown operation target");
+			}
 			if (op.kind === 1 || op.kind === 2) {
-				const key = this.fieldKey(node, op.field);
-				const operationLayout =
-					node === this.root
-						? resolveLayout(patchSchema?.root, node.data)
-						: node.layout;
-				const metadata = node === this.root && managedFields.has(key);
+				const operationLayout = this.authorLayout(node, patchSchema);
+				const key = this.fieldKey(node, op.field, operationLayout);
+				const metadata = !node.parent && managedFields.has(key);
 				const field = metadata
 					? undefined
 					: operationLayout?.fieldsByKey.get(key);
@@ -1765,15 +2028,21 @@ export class CoreModel {
 									? op.value
 									: this.fieldPrepared(op.value, field ?? fieldLayout),
 								fieldLayout,
+								false,
+								node,
+								key,
 							)
 						: { value: undefined, child: undefined };
+				const ahead = this.ahead(node, key, patchVersion);
 				const write =
-					node === this.root && key === "version"
+					metadata && key === "version"
 						? op.kind === 1 &&
 							((op.value.value as number) > (node.data.version as number) ||
 								(op.value.value === node.data.version &&
 									newer(stamp, node.stamps.get(key) ?? node.initialStamp)))
-						: newer(stamp, node.stamps.get(key) ?? node.initialStamp);
+						: ahead > 0 ||
+							(!ahead &&
+								newer(stamp, node.stamps.get(key) ?? node.initialStamp));
 				if (write) {
 					const hadKey = recorder ? Object.hasOwn(node.data, key) : false;
 					const prevValue = recorder ? node.data[key] : undefined;
@@ -1804,6 +2073,8 @@ export class CoreModel {
 								built.value,
 								built.child,
 							);
+						if (built.child && operationLayout !== node.layout)
+							this.carry(node, key, built.child, operationLayout);
 					}
 				}
 			} else if (op.kind === 3) {
@@ -1824,7 +2095,7 @@ export class CoreModel {
 					}
 				}
 				const prevLength = !isText && recorder ? node.visible.length : 0;
-				const minDeleted = this.remove(node, op.deletes);
+				const minDeleted = this.remove(node, op.deletes, stamp);
 				if (!isText && recorder && minDeleted >= 0)
 					recorder.recordArrayRange(
 						node,
@@ -1836,12 +2107,23 @@ export class CoreModel {
 				const count = op.values.length;
 				let insertedEntries: CoreEntry[] = emptyEntryArray;
 				if (count) {
-					const elementLayout = isText ? undefined : node.layout?.element;
+					const operationLayout = isText
+						? undefined
+						: this.authorLayout(node, patchSchema);
+					const elementLayout = operationLayout?.element;
 					const entries: CoreEntry[] = new Array(count);
 					let after = op.after;
 					for (let i = 0; i < count; i++) {
 						const entryId = id();
-						const built = build(op.values[i]!, elementLayout);
+						const built = build(
+							op.values[i]!,
+							elementLayout,
+							false,
+							node,
+							entryId,
+						);
+						if (built.child && operationLayout !== node.layout)
+							this.carry(node, entryId, built.child, operationLayout);
 						entries[i] = {
 							id: entryId,
 							after,
@@ -1927,7 +2209,7 @@ export class CoreModel {
 					}
 				}
 				const prevLength = !isText && recorder ? node.visible.length : 0;
-				const minDeleted = this.remove(node, ids);
+				const minDeleted = this.remove(node, ids, stamp);
 				if (!isText && recorder && minDeleted >= 0)
 					recorder.recordArrayRange(
 						node,
@@ -1949,13 +2231,13 @@ export class CoreModel {
 			} else if (op.kind === 4) {
 				flushDirtyArray(node);
 				const entry = node.entries.get(op.entry)!;
+				const operationLayout = this.authorLayout(node, patchSchema);
 				const built = build(
 					op.value,
-					node.layout?.kind === "tuple"
-						? node.layout.elements?.[
-								node.order.findIndex((item) => item.id === op.entry)
-							]
-						: node.layout?.element,
+					childLayout(node, op.entry, operationLayout),
+					false,
+					node,
+					op.entry,
 				);
 				if (newer(stamp, entry.write)) {
 					const prevValue = recorder ? entry.value : undefined;
@@ -1964,6 +2246,8 @@ export class CoreModel {
 					entry.value = built.value;
 					entry.child = built.child;
 					this.adopt(node, entry.id, built.child);
+					if (built.child && operationLayout !== node.layout)
+						this.carry(node, entry.id, built.child, operationLayout);
 					if (!entry.deleted) {
 						const idx = node.visible.indexOf(entry);
 						node.data[idx] = built.value;
@@ -2029,6 +2313,7 @@ export class CoreModel {
 			}
 			if (node.kind === "text") markDirtyText(node);
 		}
+		if (starts) this.declare(patch, [...starts, serial], stamp);
 		if (dirtyArrays) {
 			for (const array of dirtyArrays) this.syncArray(array);
 		} else if (dirtyArray) {
@@ -2042,11 +2327,7 @@ export class CoreModel {
 		this.planned.delete(patch);
 		if (this.maxVersion > 1 && this.root) {
 			const version = this.root.data.version as number;
-			if (version !== this.rootSchemaVersion) {
-				const compiled = this.schemaAtVersion(version);
-				if (compiled) this.retype(this.root, compiled.root);
-				this.rootSchemaVersion = version;
-			}
+			if (version !== this.rootSchemaVersion) this.retypeRoot(version);
 		}
 	}
 	private syncArray(node: CoreNode): void {
@@ -2085,33 +2366,116 @@ export class CoreModel {
 				);
 		}
 	}
-	private retype(node: CoreNode, layout: PulseLayout | undefined) {
-		node.layout = resolveLayout(
-			layout,
-			node.kind === "text" ? node.data.join("") : node.data,
-		);
-		if (node.kind === "object")
-			for (const [key, child] of node.children) {
-				const field = node.layout?.fieldsByKey.get(key);
-				if (field?.constant || field?.layout.frozen) {
-					node.data[key] = freezeConstant(structuredClone(node.data[key]));
-					node.removeChild(key);
-					this.changeRecorder?.recordProp(node, key);
-				} else
-					this.retype(
-						child,
-						field?.layout ??
-							(isKeyed(node.layout) ? node.layout.element : undefined),
-					);
+	/**
+	 * Declare the serials of each operation that a later one follows with
+	 * serials of its own, where they differ from what a replica without its
+	 * target would count. `starts` holds each operation's first serial, then
+	 * the end.
+	 */
+	private declare(patch: CorePatch, starts: number[], stamp: Stamp): void {
+		let last = patch.ops.length - 1;
+		while (last > 0 && starts[last] === starts[last + 1]) last--;
+		for (let i = 0; i < last; i++) {
+			const op = patch.ops[i]!,
+				count = starts[i + 1]! - starts[i]!;
+			if ("target" in op && count !== this.deadSerials(op, stamp))
+				op.serials = count;
+		}
+	}
+	/**
+	 * The serials an operation on a dead target allocates, which later
+	 * operations of its transaction keep. Its layout went with the target: a
+	 * value whose nodes only a typed layout makes counts as untyped, unless
+	 * its author declared them. A last-value write makes no node.
+	 */
+	private deadSerials(op: CoreOperation, stamp: Stamp): number {
+		let n = 0;
+		const id = () => String(n++);
+		const count = (value: PreparedValue) =>
+			this.build(value, id, stamp, undefined, new Map());
+		if (op.kind === 1 && op.last) return 0;
+		if (op.kind === 1 || op.kind === 4) count(op.value);
+		else if (op.kind === 3)
+			for (const value of op.values) {
+				n++;
+				count(value);
 			}
+		else if (op.kind === 6) n = op.entries.length;
+		else if (op.kind === 12) n = Array.from(op.text).length;
+		return n;
+	}
+	/**
+	 * The layout a row's author had for a node: the author's schema, walked
+	 * from the root down to the node. A node never changes place, so every
+	 * replica finds the same layout, whatever its own version, whenever the
+	 * row arrives, and whether or not the node is still attached.
+	 */
+	authorLayout(
+		node: CoreNode,
+		schema: CompiledPulseSchema | undefined,
+	): PulseLayout | undefined {
+		if (!schema) return undefined;
+		const { layout } = node;
+		if (layout && schema.layouts[layout.id] === layout) return layout;
+		// The variant it has in the schema of its layout, in the author's schema.
+		const own = layout && this.schemaAtVersion(this.layoutRef(layout)[0]);
+		return sameVariant(
+			own && this.place(node, own),
+			layout,
+			this.place(node, schema),
+			node,
+		);
+	}
+	/** The layout of a node's place in a schema, before any variant is picked. */
+	private place(
+		node: CoreNode,
+		schema: CompiledPulseSchema,
+	): PulseLayout | undefined {
+		return node.parent
+			? childLayout(
+					node.parent,
+					node.parentKey!,
+					this.authorLayout(node.parent, schema),
+				)
+			: schema.root;
+	}
+	/** `from` is the layout of the node's place in the schema of its layout. */
+	private retype(
+		node: CoreNode,
+		layout: PulseLayout | undefined,
+		from: PulseLayout | undefined,
+	) {
+		const was = node.layout;
+		node.layout = sameVariant(from, was, layout, node);
+		if (node.kind === "object")
+			for (const [key, child] of node.children)
+				this.carry(node, key, child, was);
 		else
 			for (const entry of node.order)
-				if (entry.child)
-					this.retype(
-						entry.child,
-						node.layout?.element ??
-							node.layout?.elements?.[node.order.indexOf(entry)],
-					);
+				if (entry.child) this.carry(node, entry.id, entry.child, was);
+	}
+	/**
+	 * Type a child as its parent is now typed. A migration does it to every
+	 * node, and a row of another schema to what it built: the row arrives
+	 * after the migration as if it had arrived before.
+	 */
+	private carry(
+		parent: CoreNode,
+		key: string,
+		child: CoreNode,
+		was: PulseLayout | undefined,
+	): void {
+		const field = parent.layout?.fieldsByKey.get(key);
+		if (field?.constant || field?.layout.frozen) {
+			parent.data[key] = freezeConstant(structuredClone(parent.data[key]));
+			parent.removeChild(key);
+			this.changeRecorder?.recordProp(parent, key);
+		} else
+			this.retype(
+				child,
+				childLayout(parent, key, parent.layout),
+				childLayout(parent, key, was),
+			);
 	}
 	/** Give entries of a text their attributes, where this write is the newest. */
 	private mark(
@@ -2520,10 +2884,7 @@ export class CoreModel {
 		const parent = first.after ? node.entries.get(first.after)! : undefined;
 		const siblings = parent?.children ?? node.heads;
 		let sibling = 0;
-		while (
-			sibling < siblings.length &&
-			newer(siblings[sibling]!.stamp, first.stamp)
-		)
+		while (sibling < siblings.length && entryBefore(siblings[sibling]!, first))
 			sibling++;
 		const fromEnd = hint !== undefined && hint * 2 >= node.visible.length;
 		let orderIndex: number;
@@ -2611,13 +2972,15 @@ export class CoreModel {
 				node.visible.length,
 			);
 	}
-	private remove(node: CoreNode, ids: readonly string[]): number {
+	private remove(node: CoreNode, ids: readonly string[], stamp: Stamp): number {
 		const count = ids.length;
 		if (!count) return -1;
+		const delBy: readonly [number, number] = [stamp[1], stamp[2]];
 		if (count === 1) {
 			const entry = node.entries.get(ids[0]!)!;
 			if (entry.deleted) return -1;
 			entry.deleted = true;
+			entry.deletedBy = delBy;
 			const position = node.visible.indexOf(entry);
 			node.visible.splice(position, 1);
 			node.data.splice(position, 1);
@@ -2628,6 +2991,7 @@ export class CoreModel {
 			const entry = node.entries.get(ids[i]!)!;
 			if (!entry.deleted) {
 				entry.deleted = true;
+				entry.deletedBy = delBy;
 				removed++;
 			}
 		}
@@ -2721,7 +3085,84 @@ type BuiltValue = {
 	nodes: Map<string, CoreNode>;
 	serialEnd: number;
 };
-function resolveLayout(
+/** The layout of a node's child, in a layout of that node. */
+function childLayout(
+	node: CoreNode,
+	key: string,
+	layout: PulseLayout | undefined,
+): PulseLayout | undefined {
+	return node.kind === "object"
+		? (layout?.fieldsByKey.get(key)?.layout ??
+				(isKeyed(layout) ? layout.element : undefined))
+		: layout?.kind === "tuple"
+			? layout.elements?.[node.order.findIndex((entry) => entry.id === key)]
+			: layout?.element;
+}
+/** Under a root field, the places of what is locked and of the tuples. */
+function fixedShape(root: PulseLayout | undefined, key: string): string {
+	const found: string[] = [];
+	const path: PulseLayout[] = [];
+	const visit = (layout: PulseLayout | undefined, at: string): void => {
+		if (!layout || path.includes(layout)) return;
+		if (layout.constant || layout.frozen) return void found.push(`${at}!`);
+		if (layout.kind === "tuple") found.push(`${at}#`);
+		path.push(layout);
+		for (const child of layout.fields)
+			visit(child.layout, `${at}/${JSON.stringify(child.key)}`);
+		visit(layout.element, `${at}/*`);
+		visit(layout.value, at);
+		for (const [index, child] of (layout.elements ?? []).entries())
+			visit(child, `${at}/${index}`);
+		for (const [tag, child] of layout.variants ?? [])
+			visit(child, `${at}/${JSON.stringify(tag)}`);
+		path.pop();
+	};
+	visit(root?.fieldsByKey.get(key)?.layout, "");
+	return found.sort().join();
+}
+/**
+ * The layout of a node in `to`, its place in another schema than the one where
+ * it has `layout` at `from`. A union keeps the variant the node was built
+ * with, by its position: its tag, or its rank among the variants of its kind.
+ * The data may fit another variant by now.
+ */
+function sameVariant(
+	from: PulseLayout | undefined,
+	layout: PulseLayout | undefined,
+	to: PulseLayout | undefined,
+	node: CoreNode,
+): PulseLayout | undefined {
+	const walk = (
+		from: PulseLayout | undefined,
+		to: PulseLayout | undefined,
+	): PulseLayout | undefined => {
+		if (!from || !to || from.kind !== to.kind) return;
+		if (from === layout) return to;
+		const pairs =
+			from.kind === "optional"
+				? [[from.value, to.value]]
+				: from.kind === "union"
+					? [...from.variants!].map(([tag, v]) => [v, to.variants?.get(tag)])
+					: from.kind === "untaggedUnion"
+						? from.elements!.map((v) => [
+								v,
+								alike(to.elements, v)[alike(from.elements, v).indexOf(v)],
+							])
+						: [];
+		for (const [inner, other] of pairs) {
+			const found = walk(inner, other);
+			if (found) return found;
+		}
+		return;
+	};
+	return (
+		walk(from, to) ??
+		resolveLayout(to, node.kind === "text" ? node.data.join("") : node.data)
+	);
+}
+const alike = (all: readonly PulseLayout[] | undefined, v: PulseLayout) =>
+	(all ?? []).filter((other) => other.kind === v.kind);
+export function resolveLayout(
 	layout: PulseLayout | undefined,
 	value: unknown,
 ): PulseLayout | undefined {
@@ -2780,9 +3221,9 @@ export function prepareCoreSchema(compiled: CompiledPulseSchema): {
 	schemaCache.set(compiled, cached);
 	return cached;
 }
-const unknownCodec = createCodec("unknown");
+export const unknownCodec = createCodec("unknown");
 import { createDecoder } from "@gin-quin/codec";
-function decodeWhole(codec: Codec<unknown>, bytes: Uint8Array): unknown {
+export function decodeWhole(codec: Codec<unknown>, bytes: Uint8Array): unknown {
 	const decoder = createDecoder(bytes),
 		value = codec.decode(decoder);
 	if (decoder.pos !== bytes.length)

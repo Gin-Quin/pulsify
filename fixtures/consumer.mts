@@ -61,10 +61,13 @@ void title;
 const frames: Uint8Array[] = exportPulseUpdates(first, [], {peerVersion:SUPPORTED_PROTOCOL_VERSIONS[1]});
 applyPulseUpdates(second,frames);
 const stateFrames: Uint8Array[] = exportPulseUpdates(first,[],{peerVersion:3,mode:"auto"});
+const v7Frames: Uint8Array[] = exportPulseUpdates(first,[],{peerVersion:7,mode:"auto"});
 const versions: {state:[number,number][];history:[number,number][]}=getPulseVersions(first);
-void versions; void stateFrames; const recover: Promise<void>=recoverPulseHistory(first); await recover;
+void versions; void stateFrames; void v7Frames; const recover: Promise<void>=recoverPulseHistory(first); await recover;
 // @ts-expect-error Unsupported protocol versions are excluded from the public API.
-exportPulseUpdates(first,[],{peerVersion:5});
+exportPulseUpdates(first,[],{peerVersion:8});
+// @ts-expect-error Relay and store messages stay on envelopes 1 to 3.
+encodeMessage(message, {peerVersion:4});
 destroyPulse(first); destroyPulse(second);
 
 // The typed codec API and storage entry point also compile from the tarball.

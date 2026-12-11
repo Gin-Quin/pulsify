@@ -2,6 +2,18 @@
 
 All notable changes to Pulsify are documented in this file.
 
+## [21.0.0]
+
+### Protocol & Sync
+
+- Added three client-only pulse-to-pulse envelopes (`SUPPORTED_PROTOCOL_VERSIONS = [1, 2, 3, 4, 5, 6, 7]`):
+  - **Envelope 5**: extends envelope 4 with `LAST` (32) and `GAP` (64) flags so lone plain scalar and counter writes (including after a compacted gap) travel in ~24 bytes and decode back to exact rows byte for byte.
+  - **Envelope 6**: lossless, schema-free columnar row batch (actor runs, Lamport deltas, relative dependencies, schema/field/ID tables, 4 modes: `GAP`, `STRUCT_SINGLE`, `STRUCT_MULTI`, `RAW`) that reconstructs every row byte for byte.
+  - **Envelope 7**: state-by-default snapshot and partial delta envelope (`state` section + compact envelope-6 `history` section for `versioned()` fields and text, plus creation layout provenance for migrated objects, missing-history ranges, and chunked transfers above 8 MiB).
+- State-loaded pulses cold-load directly into CRDT nodes without replaying superseded plain edits. `versioned()` fields and text (`plainText()` / `richText()`) keep their exact history (`getPulseHistory`, `snapshotPulse(pulse, { at })`, `recoverPulseHistory`).
+- Non-versioned arrays, records, maps and trees no longer have a guaranteed past after state exchange; wrap them in `versioned()` when exact history is required.
+- Relays, stores, `Connection`, cloud servers and the Rust `pulsify-protocol` crate remain schema-free on envelopes 1 to 3 and reject envelopes 4 to 7 as unsupported versions.
+
 ## [20.0.0]
 
 ### Reactivity

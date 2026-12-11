@@ -9,6 +9,7 @@ import {
 } from "@gin-quin/codec";
 import type { Pulse } from "./Pulse.js";
 import { getPulseMeta, type PulseMeta } from "./PulseMeta.js";
+import type { PulsePatchRow } from "../connection/PulsePatch.js";
 import type { PulseVersionVector } from "../connection/PulseVersionVector.js";
 import {
 	encodeMessage,
@@ -34,12 +35,27 @@ import {
 	MAX_PATCH_BYTES,
 } from "../protocol/limits.js";
 import { PulseError } from "../protocol/errors.js";
-import { COMPACT_VERSION, decodeCompactSet } from "../protocol/compactSet.js";
+import {
+	BATCH_VERSION,
+	decodeBatchMessage,
+	encodeBatchFrames,
+	encodeBatchMessage,
+} from "../protocol/batchCodec.js";
+import {
+	COMPACT_VERSION,
+	COMPACT_V5_VERSION,
+	decodeCompactSet,
+	encodeCompactSet,
+} from "../protocol/compactSet.js";
+import {
+	encodeStateV7Frames,
+	STATE_V7_VERSION,
+} from "../protocol/stateCodec.js";
 import { OPERATIONS_VERSION } from "../protocol/versions.js";
-export const SUPPORTED_PROTOCOL_VERSIONS = [1, 2, 3, 4] as const;
+export const SUPPORTED_PROTOCOL_VERSIONS = [1, 2, 3, 4, 5, 6, 7] as const;
 export type PulseExchangeOptions = {
-	/** 4 is for a peer pulse of the same document; relays and stores stop at 3. */
-	peerVersion?: 1 | 2 | 3 | 4;
+	/** 4 to 7 are for a peer pulse of the same document; relays and stores stop at 3. */
+	peerVersion?: 1 | 2 | 3 | 4 | 5 | 6 | 7;
 	/** Exact operations for durable storage or history backfill. */
 	mode?: "auto" | "history";
 	kind?: 3 | 4;
@@ -61,10 +77,17 @@ export function applyPulseUpdates(
 	if (meta.destroyed)
 		throw new PulseError("CLOSED", "Pulse has been destroyed");
 	for (const bytes of frames) {
+		if (bytes[0] === STATE_V7_VERSION && bytes[1] === OPERATIONS_VERSION) {
+			meta.applyState(bytes);
+			continue;
+		}
 		const message =
-			bytes[0] === COMPACT_VERSION && bytes[1] === OPERATIONS_VERSION
+			(bytes[0] === COMPACT_VERSION || bytes[0] === COMPACT_V5_VERSION) &&
+			bytes[1] === OPERATIONS_VERSION
 				? decodeCompactSet(bytes, meta.model)
-				: decodeMessage(bytes);
+				: bytes[0] === BATCH_VERSION && bytes[1] === OPERATIONS_VERSION
+					? decodeBatchMessage(bytes)
+					: decodeMessage(bytes);
 		if (message.docId !== meta.id || !("rows" in message))
 			throw new PulseError("INVALID_MESSAGE", "Expected document update");
 		meta.applyRows(message.rows);
@@ -95,7 +118,53 @@ export function encodePulseUpdates(
 		options.mode !== "history"
 	)
 		throw new TypeError("Invalid exchange mode");
-	// Exact rows only exist in envelopes 1 and 2.
+	// Envelope 7: full state on vv = [], smart selection (5 / 6 / 7 / 3) on incremental.
+	if (
+		options.peerVersion === STATE_V7_VERSION &&
+		options.mode !== "history" &&
+		(options.kind ?? 4) === 4
+	) {
+		const updateMsg = {
+			kind: 4 as const,
+			docId: meta.id,
+			requestId: options.requestId ?? 0,
+			vv: meta.log.vector,
+			rows: [] as PulsePatchRow[],
+		};
+		if (vectorCovers(vv, meta.log.vector))
+			return [encodeBatchMessage(updateMsg)];
+		if (!vv.length) {
+			if (!meta.model.root) return [encodeBatchMessage(updateMsg)];
+			if (!meta.log.hasStateCoverage && !meta.log.borrowStates().length) {
+				const rows = meta.log.borrowMissing([], true);
+				if (rows.length === 1)
+					return [encodeMessage({ ...updateMsg, rows }, { peerVersion: 2 })];
+			}
+			return encodeStateV7Frames(meta.model, meta.log, []);
+		}
+		if (meta.log.needsStateSince(vv))
+			return encodeStateV7Frames(meta.model, meta.log, vv);
+		const available = meta.log.borrowMissing(vv, true);
+		if (
+			!meta.log.borrowStates().length &&
+			(available.length === 1 || available.length === 2)
+		) {
+			const compact = encodeCompactSet(
+				updateMsg,
+				available,
+				vv,
+				meta.model,
+				true,
+			);
+			if (compact) return [compact];
+		}
+		if (meta.model.compiled?.root.versioned)
+			return encodeStateUpdates(meta.log, vv, updateMsg, meta, 6);
+		if (!meta.log.borrowStates().length && available.length <= 3)
+			return encodeBatchFrames({ ...updateMsg, rows: available });
+		return encodeStateV7Frames(meta.model, meta.log, vv);
+	}
+	// Exact rows only exist in envelopes 1, 2, and 6.
 	const exact = Math.min(options.peerVersion ?? 1, 2) as 1 | 2;
 	if (
 		(options.peerVersion ?? 1) >= 3 &&
@@ -113,7 +182,13 @@ export function encodePulseUpdates(
 				rows: [],
 			},
 			meta,
-			options.peerVersion === COMPACT_VERSION,
+			(options.peerVersion ?? 1) >= 6
+				? 6
+				: options.peerVersion === COMPACT_V5_VERSION
+					? 5
+					: options.peerVersion === COMPACT_VERSION
+						? 4
+						: 0,
 		);
 	const rows = meta.log.borrowMissing(vv),
 		message = {
@@ -123,6 +198,7 @@ export function encodePulseUpdates(
 			vv: meta.log.vector,
 			rows,
 		} as Extract<PulseMessage, { kind: 3 | 4 }>;
+	if ((options.peerVersion ?? 1) >= 6) return encodeBatchFrames(message);
 	if (exact === 2) {
 		const grouped = encodeNativeRun(meta, message) ?? encodeOwnedRun(message);
 		if (grouped) return [grouped];

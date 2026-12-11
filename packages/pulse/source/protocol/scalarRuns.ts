@@ -42,6 +42,7 @@ export interface ScalarRun {
 	readonly source: Uint8Array;
 	readonly spans: Uint32Array;
 	readonly expandedBytes: number;
+	readonly last?: boolean | undefined;
 }
 export interface ScalarColumn {
 	sid: number;
@@ -224,7 +225,17 @@ export function writeRunHeader(
 	writeVector(e, run.external);
 }
 export function runOperation(
-	run: ScalarRun,
+	run: Pick<
+		ScalarRun,
+		| "lamport"
+		| "schema"
+		| "target"
+		| "field"
+		| "layout"
+		| "source"
+		| "spans"
+		| "last"
+	>,
 	offset: number,
 ): Uint8Array<ArrayBuffer> {
 	const e = createEncoder();
@@ -232,7 +243,7 @@ export function runOperation(
 	writeVarUint(e, run.lamport + offset);
 	writeVarString(e, run.schema);
 	writeVarUint(e, 1);
-	writeVarUint(e, 1);
+	writeVarUint(e, run.last ? 7 : 1);
 	writeVarString(e, run.target);
 	writeVarUint(e, typeof run.field === "string" ? 0 : 1);
 	if (typeof run.field === "string") writeVarString(e, run.field);
@@ -443,7 +454,7 @@ export function encodeOwnedRun(
 		"Invalid run request ID",
 	);
 	const first = scalarEntryOf(message.rows[0]!);
-	if (!first) return;
+	if (!first || first.run.last) return;
 	const run = first.run,
 		start = first.offset;
 	if (start + message.rows.length > run.count) return;
