@@ -5,7 +5,7 @@ native json-joy, Yjs 13.6.33 (V2 and V1) and Loro 1.17.1 (WASM) in three
 runtimes: Chrome Headless, the default for its main tables, Node and Bun. It
 contains every measurement, payload sizes, an aged document, batched variants,
 scenario descriptions and direct/public API comparisons. Its raw reference is
-[crdt-runtimes-20261208.json](baselines/crdt-runtimes-20261208.json). The
+[crdt-runtimes-20261212.json](baselines/crdt-runtimes-20261212.json). The
 previous reference, Bun only,
 [core-compact-20261111.json](baselines/core-compact-20261111.json), was measured
 before fields without `versioned()` stopped using the compact single-write
@@ -30,7 +30,7 @@ bun run test:crdt
 bun run bench:crdt --output benchmarks/results/crdt-new.json --markdown benchmarks/results/crdt-new.md
 bun run bench:crdt --quick --output benchmarks/results/crdt-quick.json --markdown benchmarks/results/crdt-quick.md
 bun run bench:crdt --runtime bun --filter aged --output benchmarks/results/aged.json --markdown benchmarks/results/aged.md
-bun run bench:compare benchmarks/baselines/crdt-runtimes-20261208.json benchmarks/results/crdt-new.json --strict
+bun run bench:compare benchmarks/baselines/crdt-runtimes-20261212.json benchmarks/results/crdt-new.json --strict
 ```
 
 `--runtime` takes a comma-separated list among `chrome`, `node` and `bun`; the
@@ -41,7 +41,7 @@ to preserve the complete committed report. The deliberate release-reference
 command, about a quarter of an hour on an Apple M4, is:
 
 ```sh
-bun run bench:crdt --output benchmarks/baselines/crdt-runtimes-20261208.json --markdown benchmarks/CRDT-COMPARISON.md
+bun run bench:crdt --output benchmarks/baselines/crdt-runtimes-20261212.json --markdown benchmarks/CRDT-COMPARISON.md
 ```
 
 Then point `packages/website/scripts/benchmark-data.ts` and the baseline link

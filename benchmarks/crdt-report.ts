@@ -50,7 +50,7 @@ export type ComparisonReport = {
 	memory: Record<string, number>;
 };
 // ponytail: the saved reference is named by hand; point it at the next campaign.
-const baseline = "baselines/crdt-runtimes-20261208.json";
+const baseline = "baselines/crdt-runtimes-20261212.json";
 const runtimeNames: Record<string, string> = {
 	chrome: "Chrome Headless (V8)",
 	node: "Node (V8)",

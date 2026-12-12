@@ -22,7 +22,7 @@ const readJSON = async (path: string) => {
 
 // ponytail: the release reference is pinned by file name; point these at the new baselines after a new campaign.
 const timing: Record<string, TimingRun> = {};
-for (const [suite, file] of [["crdt", "crdt-runtimes-20261208.json"]]) {
+for (const [suite, file] of [["crdt", "crdt-runtimes-20261212.json"]]) {
 	const { generatedAt, defaultRuntime, environment, parameters, results } =
 		await readJSON(resolve(baselines, file));
 	timing[suite] = {

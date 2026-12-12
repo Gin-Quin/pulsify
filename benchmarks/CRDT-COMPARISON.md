@@ -1,6 +1,6 @@
 # Pulsify, json-joy, Yjs et Loro : comparaison dans Chrome, Node et Bun
 
-Ce fichier est généré par `bun run bench:crdt`. Les données brutes sont dans le JSON indiqué par `--output` (par défaut `benchmarks/results/crdt-comparison.json`). La référence complète conservée est [baselines/crdt-runtimes-20261208.json](baselines/crdt-runtimes-20261208.json).
+Ce fichier est généré par `bun run bench:crdt`. Les données brutes sont dans le JSON indiqué par `--output` (par défaut `benchmarks/results/crdt-comparison.json`). La référence complète conservée est [baselines/crdt-runtimes-20261212.json](baselines/crdt-runtimes-20261212.json).
 
 Les tableaux principaux viennent de **Chrome Headless (V8)**, le runtime par défaut : une application collaborative tourne d'abord dans un navigateur. La même suite est mesurée sous Node (V8) et Bun (JavaScriptCore) ; le moteur JavaScript, la frontière WASM et le GC changent d'un runtime à l'autre, et les classements aussi.
 
@@ -13,10 +13,10 @@ Les tableaux principaux viennent de **Chrome Headless (V8)**, le runtime par dé
 - codec 3.0.0, json-joy 18.28.0, Yjs 13.6.33, loro-crdt 1.17.1.
 - Le même code de suite (`crdt-suite.ts`) est empaqueté par Bun pour Node et Bun d'une part, pour le navigateur d'autre part. Chaque runtime charge la version publiée de Loro qui lui est destinée. Les runtimes passent l'un après l'autre, jamais en parallèle.
 - Chrome Headless est piloté par Playwright. La page est isolée (COOP/COEP) : `performance.now()` y a une résolution de 5 µs au lieu de 100 µs. Pour que cette résolution reste négligeable, chaque échantillon chronomètre plusieurs états indépendants préparés à l'avance (colonne « États » des résultats détaillés) et dure environ une milliseconde ou plus.
-- 5 échantillons d'échauffement puis 25 mesurés ; le document vieilli, dont chaque échantillon rejoue une session complète, en utilise 1 puis 10. 405 résultats. Mode court : false. Filtre : `aucun`.
+- 5 échantillons d'échauffement puis 25 mesurés ; le document vieilli, dont chaque échantillon rejoue une session complète, en utilise 1 puis 10. 450 résultats. Mode court : false. Filtre : `aucun`.
 - Ordre des participants mélangé à chaque bloc avec une graine fixe (5370206). GC complet forcé avant et après la préparation de chaque échantillon, hors chronométrage (`Bun.gc(true)`, ou `gc()` exposé par `--expose-gc` dans Node et Chrome). Chaque échantillon utilise des états neufs.
 - Les durées sont des **médianes de moyennes par échantillon**, en µs/op. Le p95 final porte lui aussi sur ces moyennes et ne représente pas la latence p95 de chaque événement individuel.
-- Mesure UTC : 2026-12-08T02:53:08.308Z. Commit de base : `28a966a2a91aa04751486e369c0a18afa4250686`. Copie de travail modifiée : true.
+- Mesure UTC : 2026-12-12T15:43:44.343Z. Commit de base : `e4af625b44eba2f4bd2e87e59cb721a3a82cfad0`. Copie de travail modifiée : true.
 - Moteur Pulsify : native-core-v4-hybrid-compact. Schéma fourni explicitement : codec object: title string, nested count float64, items editable array of { value float64, label string }. Sa compilation et la définition sont préparées hors chronométrage.
 - Les schémas applicatifs compilent leurs codecs, copies et contrôles de valeurs. Pulsify exécute les contrôles des champs affectés avant leur commit ou application.
 
@@ -26,94 +26,109 @@ Les mêmes champs et valeurs sont utilisés : métadonnées de document, chaîne
 
 | Scénario | Pulsify | json-joy natif | Yjs V2 | Loro WASM | Yjs V1 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `create/10` | 16.45 | 22.10 | 30.45 | 49.70 | — |
-| `create+encode/10` | 21.20 | 19.40 | 50.10 | 95.05 | 44.10 |
-| `create/1000` | 776.25 | 1091.25 | 606.25 | 3340.00 | — |
-| `create+encode/1000` | 842.50 | 1405.00 | 1170.00 | 5135.00 | 1270.00 |
-| `export-first/1000` | 45.94 | 311.25 | 505.63 | 1891.88 | 703.75 |
-| `export-repeat/1000` | 7.00 | 306.88 | 413.63 | 54.75 | 684.00 |
-| `read-count/10` | 0.05 | 0.02 | 0.02 | 0.16 | — |
-| `mutate/history-0` | 0.55 | 0.38 | 1.39 | 1.27 | — |
-| `mutate/history-1000` | 0.32 | 0.43 | 1.32 | 1.25 | — |
-| `mutate/history-5000` | 0.30 | 0.44 | 1.20 | 1.17 | — |
-| `batch-mutate/100` | 0.69 | 0.42 | 0.32 | 0.49 | — |
-| `list-append/10` | 2.55 | 2.01 | 2.57 | 4.56 | — |
-| `batch-append/100` | 1.81 | 1.58 | 1.27 | 3.49 | — |
-| `edit+encode/10` | 3.63 | 3.79 | 10.47 | 8.14 | 4.69 |
-| `delta-roundtrip/10` | 8.13 | 6.89 | 17.03 | 17.65 | 9.14 |
-| `delta-roundtrip/1000` | 14.00 | 153.44 | 35.94 | 31.06 | 26.19 |
-| `initial-load+materialize/10` | 22.06 | 11.94 | 45.81 | 45.69 | 45.75 |
-| `initial-load/1000` | 780.00 | 327.50 | 1045.00 | 200.00 | 1237.50 |
-| `initial-load+materialize/1000` | 846.25 | 730.00 | 1102.50 | 2311.25 | 1338.75 |
-| `offline-merge/100-per-peer` | 41.87 | 35.94 | 70.00 | 192.19 | 49.06 |
-| `upstream-map-conflict/16-peers` | 61.56 | 48.44 | 99.69 | 392.19 | 77.50 |
-| `upstream-map-conflict-batch/16-peers` | 60.62 | 50.94 | 72.81 | 236.87 | 51.88 |
-| `aged-session/8-peers` | 164350.00 | 179965.00 | 102440.00 | 372005.00 | 101880.00 |
-| `aged-encode/8-peers` | 2385.00 | 540.00 | 1765.00 | 4330.00 | 1540.00 |
-| `aged-load+materialize/8-peers` | 15810.00 | 1270.00 | 5500.00 | 1790.00 | 5265.00 |
-| `aged-catch-up/8-peers` | 9535.00 | 5245.00 | 5765.00 | 8570.00 | 5460.00 |
+| `create/10` | 16.30 | 21.90 | 29.80 | 49.00 | — |
+| `create+encode/10` | 21.20 | 19.25 | 50.80 | 95.90 | 45.10 |
+| `create/1000` | 742.50 | 1081.25 | 610.00 | 3372.50 | — |
+| `create+encode/1000` | 811.25 | 1403.75 | 1233.75 | 5200.00 | 1378.75 |
+| `export-first/1000` | 43.75 | 304.38 | 496.25 | 1771.25 | 670.94 |
+| `export-repeat/1000` | 6.00 | 299.00 | 398.63 | 54.50 | 606.13 |
+| `read-count/10` | 0.05 | 0.01 | 0.01 | 0.15 | — |
+| `mutate/history-0` | 0.54 | 0.36 | 1.21 | 1.16 | — |
+| `mutate/history-1000` | 0.29 | 0.43 | 1.17 | 1.14 | — |
+| `mutate/history-5000` | 0.29 | 0.43 | 1.17 | 1.13 | — |
+| `batch-mutate/100` | 0.64 | 0.40 | 0.31 | 0.47 | — |
+| `list-append/10` | 2.60 | 1.96 | 2.34 | 4.31 | — |
+| `batch-append/100` | 1.89 | 1.59 | 1.21 | 3.35 | — |
+| `edit+encode/10` | 2.48 | 3.67 | 9.63 | 7.82 | 4.46 |
+| `delta-roundtrip/10` | 6.62 | 6.66 | 15.61 | 16.15 | 8.55 |
+| `delta-roundtrip/1000` | 12.19 | 141.50 | 33.44 | 30.06 | 24.87 |
+| `initial-load+materialize/10` | 22.94 | 11.69 | 46.19 | 44.81 | 45.94 |
+| `initial-load/1000` | 758.75 | 320.00 | 1031.25 | 180.00 | 1196.25 |
+| `initial-load+materialize/1000` | 782.50 | 686.25 | 1090.00 | 2065.00 | 1277.50 |
+| `offline-merge/100-per-peer` | 29.06 | 33.44 | 61.25 | 171.25 | 39.38 |
+| `upstream-map-conflict/16-peers` | 63.13 | 44.37 | 98.75 | 356.56 | 73.13 |
+| `upstream-map-conflict-batch/16-peers` | 60.62 | 44.37 | 69.69 | 215.31 | 46.88 |
+| `aged-session/8-peers` | 72145.00 | 175350.00 | 95615.00 | 344620.00 | 95495.00 |
+| `aged-encode/8-peers` | 620.00 | 540.00 | 1715.00 | 4390.00 | 1480.00 |
+| `aged-load+materialize/8-peers` | 755.00 | 1265.00 | 5525.00 | 1775.00 | 5275.00 |
+| `aged-catch-up/8-peers` | 1040.00 | 5120.00 | 5655.00 | 8510.00 | 5300.00 |
+| `aged-versioned-session/8-peers` | 203440.00 | 244135.00 | — | 343655.00 | — |
+| `aged-versioned-encode/8-peers` | 7590.00 | 2745.00 | — | 4380.00 | — |
+| `aged-versioned-load+materialize/8-peers` | 5985.00 | 7750.00 | — | 1775.00 | — |
+| `aged-versioned-catch-up/8-peers` | 18385.00 | 6030.00 | — | 8585.00 | — |
+| `aged-versioned-checkout/8-peers` | 16565.00 | 4185.00 | — | 18750.00 | — |
 
 ## Temps comparés : Node (V8)
 
 | Scénario | Pulsify | json-joy natif | Yjs V2 | Loro WASM | Yjs V1 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `create/10` | 25.25 | 42.73 | 50.43 | 65.93 | — |
-| `create+encode/10` | 33.90 | 33.43 | 83.46 | 130.61 | 69.45 |
-| `create/1000` | 1642.01 | 2133.48 | 1685.89 | 5051.49 | — |
-| `create+encode/1000` | 1621.10 | 2159.21 | 2897.18 | 7423.81 | 2467.56 |
-| `export-first/1000` | 95.17 | 300.47 | 693.41 | 2541.72 | 714.35 |
-| `export-repeat/1000` | 11.25 | 299.37 | 463.78 | 98.62 | 548.73 |
-| `read-count/10` | 0.07 | 0.02 | 0.02 | 0.19 | — |
-| `mutate/history-0` | 1.31 | 1.04 | 2.42 | 1.68 | — |
-| `mutate/history-1000` | 0.44 | 0.97 | 2.15 | 1.52 | — |
-| `mutate/history-5000` | 0.39 | 0.92 | 2.28 | 1.41 | — |
-| `batch-mutate/100` | 1.27 | 1.00 | 0.83 | 0.75 | — |
-| `list-append/10` | 4.29 | 3.72 | 4.38 | 6.50 | — |
-| `batch-append/100` | 3.89 | 3.43 | 2.92 | 5.17 | — |
-| `edit+encode/10` | 5.67 | 5.23 | 13.49 | 10.88 | 7.50 |
-| `delta-roundtrip/10` | 11.93 | 9.18 | 22.00 | 21.99 | 13.17 |
-| `delta-roundtrip/1000` | 19.97 | 153.44 | 52.85 | 43.90 | 43.74 |
-| `initial-load+materialize/10` | 33.56 | 18.22 | 75.23 | 61.23 | 73.64 |
-| `initial-load/1000` | 1624.26 | 584.41 | 2189.34 | 346.97 | 2421.11 |
-| `initial-load+materialize/1000` | 1623.70 | 1038.24 | 2396.17 | 2884.74 | 2547.78 |
-| `offline-merge/100-per-peer` | 46.45 | 44.22 | 68.31 | 241.27 | 45.50 |
-| `upstream-map-conflict/16-peers` | 86.05 | 58.53 | 85.53 | 464.48 | 80.54 |
-| `upstream-map-conflict-batch/16-peers` | 82.94 | 59.26 | 52.33 | 283.95 | 45.51 |
-| `aged-session/8-peers` | 207322.79 | 249339.58 | 161282.38 | 495820.25 | 156493.63 |
-| `aged-encode/8-peers` | 3233.83 | 860.63 | 4550.96 | 5985.33 | 3680.17 |
-| `aged-load+materialize/8-peers` | 27017.83 | 1745.42 | 10672.12 | 2368.96 | 9891.17 |
-| `aged-catch-up/8-peers` | 13325.67 | 7366.96 | 10589.62 | 10791.83 | 9008.75 |
+| `create/10` | 25.55 | 42.40 | 48.67 | 64.68 | — |
+| `create+encode/10` | 31.50 | 32.39 | 77.65 | 119.60 | 64.29 |
+| `create/1000` | 1386.40 | 1761.37 | 1577.22 | 4211.40 | — |
+| `create+encode/1000` | 1474.84 | 2085.74 | 2573.28 | 6543.95 | 2161.73 |
+| `export-first/1000` | 83.20 | 282.88 | 685.39 | 2342.91 | 666.12 |
+| `export-repeat/1000` | 9.93 | 271.57 | 410.77 | 96.46 | 484.76 |
+| `read-count/10` | 0.06 | 0.02 | 0.02 | 0.17 | — |
+| `mutate/history-0` | 1.14 | 0.89 | 2.09 | 1.45 | — |
+| `mutate/history-1000` | 0.37 | 0.90 | 2.13 | 1.38 | — |
+| `mutate/history-5000` | 0.36 | 0.86 | 2.00 | 1.38 | — |
+| `batch-mutate/100` | 1.16 | 0.92 | 0.79 | 0.68 | — |
+| `list-append/10` | 4.13 | 3.34 | 4.37 | 5.96 | — |
+| `batch-append/100` | 3.61 | 2.96 | 2.46 | 4.52 | — |
+| `edit+encode/10` | 3.82 | 4.78 | 12.26 | 10.06 | 6.82 |
+| `delta-roundtrip/10` | 10.34 | 8.93 | 21.53 | 21.53 | 12.43 |
+| `delta-roundtrip/1000` | 16.96 | 139.96 | 52.68 | 40.16 | 44.29 |
+| `initial-load+materialize/10` | 34.41 | 17.18 | 68.92 | 56.70 | 69.36 |
+| `initial-load/1000` | 1341.60 | 528.19 | 2126.39 | 313.54 | 2199.66 |
+| `initial-load+materialize/1000` | 1393.68 | 1042.73 | 2276.94 | 2708.27 | 2650.33 |
+| `offline-merge/100-per-peer` | 38.40 | 43.34 | 70.14 | 228.49 | 41.95 |
+| `upstream-map-conflict/16-peers` | 95.54 | 57.27 | 84.50 | 435.40 | 79.89 |
+| `upstream-map-conflict-batch/16-peers` | 97.90 | 57.92 | 53.62 | 276.60 | 46.35 |
+| `aged-session/8-peers` | 103611.46 | 234295.58 | 145330.25 | 462785.37 | 146969.67 |
+| `aged-encode/8-peers` | 596.58 | 830.04 | 4391.00 | 5718.37 | 4871.67 |
+| `aged-load+materialize/8-peers` | 1046.46 | 1834.67 | 10088.87 | 2396.62 | 10476.79 |
+| `aged-catch-up/8-peers` | 1236.83 | 7317.25 | 9942.62 | 10675.75 | 8567.33 |
+| `aged-versioned-session/8-peers` | 266741.58 | 314445.71 | — | 462754.38 | — |
+| `aged-versioned-encode/8-peers` | 15965.25 | 4198.21 | — | 5826.71 | — |
+| `aged-versioned-load+materialize/8-peers` | 13558.75 | 14448.46 | — | 2402.04 | — |
+| `aged-versioned-catch-up/8-peers` | 39734.58 | 9188.17 | — | 11862.08 | — |
+| `aged-versioned-checkout/8-peers` | 31045.67 | 4982.33 | — | 23785.29 | — |
 
 ## Temps comparés : Bun (JavaScriptCore)
 
 | Scénario | Pulsify | json-joy natif | Yjs V2 | Loro WASM | Yjs V1 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `create/10` | 5.21 | 5.88 | 7.86 | 40.74 | — |
-| `create+encode/10` | 7.56 | 8.63 | 14.83 | 81.47 | 11.63 |
-| `create/1000` | 264.21 | 457.14 | 313.11 | 3179.97 | — |
-| `create+encode/1000` | 318.10 | 714.44 | 473.49 | 5283.65 | 503.53 |
-| `export-first/1000` | 38.76 | 276.16 | 168.46 | 1752.27 | 194.33 |
-| `export-repeat/1000` | 3.76 | 247.69 | 146.41 | 39.21 | 180.18 |
+| `create/10` | 5.19 | 6.03 | 8.00 | 42.69 | — |
+| `create+encode/10` | 7.69 | 9.29 | 15.52 | 83.85 | 12.20 |
+| `create/1000` | 246.42 | 449.42 | 313.55 | 3090.48 | — |
+| `create+encode/1000` | 284.54 | 690.89 | 462.63 | 4685.22 | 486.98 |
+| `export-first/1000` | 34.03 | 266.52 | 167.00 | 1617.69 | 186.95 |
+| `export-repeat/1000` | 3.46 | 242.88 | 146.23 | 39.28 | 182.48 |
 | `read-count/10` | 0.02 | 0.01 | 0.01 | 0.13 | — |
-| `mutate/history-0` | 0.22 | 0.22 | 0.79 | 1.22 | — |
-| `mutate/history-1000` | 0.20 | 0.21 | 0.78 | 1.25 | — |
-| `mutate/history-5000` | 0.19 | 0.21 | 0.77 | 1.18 | — |
-| `batch-mutate/100` | 0.19 | 0.19 | 0.14 | 0.45 | — |
-| `list-append/10` | 0.75 | 0.69 | 1.12 | 3.93 | — |
-| `batch-append/100` | 0.64 | 0.63 | 0.67 | 3.15 | — |
-| `edit+encode/10` | 1.22 | 2.02 | 4.81 | 7.28 | 1.92 |
-| `delta-roundtrip/10` | 2.91 | 3.13 | 6.58 | 14.50 | 3.23 |
-| `delta-roundtrip/1000` | 4.27 | 109.33 | 16.46 | 23.17 | 12.99 |
-| `initial-load+materialize/10` | 7.42 | 9.20 | 11.12 | 36.19 | 12.22 |
-| `initial-load/1000` | 330.84 | 255.84 | 435.73 | 143.69 | 525.76 |
-| `initial-load+materialize/1000` | 345.60 | 628.51 | 504.79 | 1615.84 | 601.39 |
-| `offline-merge/100-per-peer` | 23.57 | 25.61 | 23.66 | 137.35 | 17.00 |
-| `upstream-map-conflict/16-peers` | 34.46 | 27.03 | 52.09 | 321.90 | 40.52 |
-| `upstream-map-conflict-batch/16-peers` | 33.14 | 26.22 | 34.25 | 179.02 | 22.48 |
-| `aged-session/8-peers` | 150444.21 | 172385.54 | 121785.79 | 374377.75 | 122835.29 |
-| `aged-encode/8-peers` | 2005.58 | 465.96 | 701.96 | 3959.12 | 582.92 |
-| `aged-load+materialize/8-peers` | 8182.37 | 959.96 | 3265.04 | 1402.87 | 3232.38 |
-| `aged-catch-up/8-peers` | 5622.92 | 2507.46 | 3037.00 | 7243.67 | 2819.79 |
+| `mutate/history-0` | 0.22 | 0.21 | 0.77 | 1.16 | — |
+| `mutate/history-1000` | 0.19 | 0.22 | 0.78 | 1.20 | — |
+| `mutate/history-5000` | 0.19 | 0.22 | 0.76 | 1.19 | — |
+| `batch-mutate/100` | 0.18 | 0.20 | 0.14 | 0.46 | — |
+| `list-append/10` | 0.72 | 0.70 | 1.15 | 3.99 | — |
+| `batch-append/100` | 0.64 | 0.64 | 0.68 | 3.17 | — |
+| `edit+encode/10` | 0.80 | 1.97 | 4.38 | 6.74 | 1.80 |
+| `delta-roundtrip/10` | 2.03 | 3.00 | 6.31 | 13.49 | 3.13 |
+| `delta-roundtrip/1000` | 3.16 | 107.82 | 16.01 | 23.11 | 12.42 |
+| `initial-load+materialize/10` | 7.08 | 9.40 | 11.18 | 36.14 | 12.47 |
+| `initial-load/1000` | 310.87 | 256.22 | 443.22 | 146.24 | 540.17 |
+| `initial-load+materialize/1000` | 327.70 | 635.80 | 526.81 | 1652.21 | 619.96 |
+| `offline-merge/100-per-peer` | 17.95 | 24.73 | 23.72 | 138.06 | 16.32 |
+| `upstream-map-conflict/16-peers` | 34.96 | 26.45 | 51.79 | 302.61 | 40.35 |
+| `upstream-map-conflict-batch/16-peers` | 31.52 | 25.87 | 33.36 | 176.31 | 22.68 |
+| `aged-session/8-peers` | 56708.08 | 137364.46 | 105107.00 | 327733.71 | 109443.33 |
+| `aged-encode/8-peers` | 487.17 | 438.50 | 673.67 | 3933.83 | 601.63 |
+| `aged-load+materialize/8-peers` | 600.67 | 959.88 | 3313.96 | 1389.33 | 3164.13 |
+| `aged-catch-up/8-peers` | 903.21 | 2404.62 | 2896.12 | 7263.29 | 2729.00 |
+| `aged-versioned-session/8-peers` | 160693.08 | 119824.08 | — | 309468.92 | — |
+| `aged-versioned-encode/8-peers` | 4849.75 | 2520.29 | — | 4079.33 | — |
+| `aged-versioned-load+materialize/8-peers` | 5089.83 | 6749.79 | — | 1393.92 | — |
+| `aged-versioned-catch-up/8-peers` | 9911.08 | 5445.42 | — | 7252.46 | — |
+| `aged-versioned-checkout/8-peers` | 6811.87 | 2574.83 | — | 16367.63 | — |
 
 ## Taille des représentations transférées
 
@@ -125,19 +140,23 @@ Octets moyens par opération mesurée. Pour `offline-merge`, la valeur est la so
 | `create+encode/1000` | 17027.00 | 36766.00 | 30012.00 | 49733.00 | 47879.00 |
 | `export-first/1000` | 17027.00 | 36766.00 | 30012.00 | 49733.00 | 47879.00 |
 | `export-repeat/1000` | 17027.00 | 36766.00 | 30012.00 | 49733.00 | 47879.00 |
-| `edit+encode/10` | 104.00 | 58.79 | 33.44 | 86.57 | 23.54 |
-| `delta-roundtrip/10` | 104.00 | 63.88 | 32.94 | 86.00 | 22.96 |
-| `delta-roundtrip/1000` | 104.00 | 70.60 | 34.20 | 88.00 | 25.20 |
+| `edit+encode/10` | 24.00 | 58.79 | 33.44 | 86.57 | 23.54 |
+| `delta-roundtrip/10` | 24.00 | 63.88 | 32.94 | 86.00 | 22.96 |
+| `delta-roundtrip/1000` | 24.00 | 70.60 | 34.20 | 88.00 | 25.20 |
 | `initial-load+materialize/10` | 284.00 | 439.00 | 449.00 | 1030.00 | 593.00 |
 | `initial-load/1000` | 17027.00 | 36766.00 | 30012.00 | 49733.00 | 47879.00 |
 | `initial-load+materialize/1000` | 17027.00 | 36766.00 | 30012.00 | 49733.00 | 47879.00 |
-| `offline-merge/100-per-peer` | 505.00 | 139.00 | 97.00 | 1624.00 | 75.00 |
-| `upstream-map-conflict/16-peers` | 1728.00 | 1024.00 | 512.00 | 1536.00 | 336.00 |
-| `upstream-map-conflict-batch/16-peers` | 1728.00 | 1024.00 | 512.00 | 1536.00 | 336.00 |
-| `aged-session/8-peers` | 4415728.00 | 1837175.00 | 934403.00 | 958164.00 | 1260102.00 |
-| `aged-encode/8-peers` | 383432.00 | 24551.00 | 45100.00 | 120980.00 | 61348.00 |
-| `aged-load+materialize/8-peers` | 383432.00 | 24551.00 | 45100.00 | 120980.00 | 61348.00 |
-| `aged-catch-up/8-peers` | 198759.00 | 36181.00 | 27821.00 | 49144.00 | 37641.00 |
+| `offline-merge/100-per-peer` | 66.00 | 139.00 | 97.00 | 1624.00 | 75.00 |
+| `upstream-map-conflict/16-peers` | 464.00 | 1024.00 | 512.00 | 1536.00 | 336.00 |
+| `upstream-map-conflict-batch/16-peers` | 464.00 | 1024.00 | 512.00 | 1536.00 | 336.00 |
+| `aged-session/8-peers` | 615855.00 | 1837175.00 | 934403.00 | 958164.00 | 1260102.00 |
+| `aged-encode/8-peers` | 18591.00 | 24551.00 | 45100.00 | 120980.00 | 61348.00 |
+| `aged-load+materialize/8-peers` | 18591.00 | 24551.00 | 45100.00 | 120980.00 | 61348.00 |
+| `aged-catch-up/8-peers` | 15627.00 | 36181.00 | 27821.00 | 49144.00 | 37641.00 |
+| `aged-versioned-session/8-peers` | 853038.00 | 1571362.00 | — | 958164.00 | — |
+| `aged-versioned-encode/8-peers` | 119432.00 | 248394.00 | — | 120980.00 | — |
+| `aged-versioned-load+materialize/8-peers` | 119432.00 | 248394.00 | — | 120980.00 | — |
+| `aged-versioned-catch-up/8-peers` | 49113.00 | 98062.00 | — | 49144.00 | — |
 
 Les représentations ne retiennent pas toutes le même historique : Pulsify conserve le journal exact au producteur et peut transmettre un état scalaire condensé. Le schéma de la suite n'utilise pas `versioned()` : ses champs gardent leur dernière valeur seulement, et leurs écritures voyagent en lignes exactes ; la trame compacte d'une écriture scalaire isolée ne s'applique qu'aux champs `versioned()`. json-joy natif utilise ses snapshots structurels et deltas ; Yjs utilise son état avec le GC activé par défaut ; Loro utilise un snapshot avec historique, puis des updates. Seul le document vieilli mesure aussi le snapshot superficiel de Loro.
 
@@ -147,16 +166,26 @@ Les représentations ne retiennent pas toutes le même historique : Pulsify cons
 
 | Variante | Items finaux | Octets échangés pendant la session | Export complet (octets) | Rattrapage (octets) | Session (µs) | Export (µs) | Chargement + vue (µs) | Rattrapage (µs) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| pulsify | 505 | 4 415 728 | 383 432 | 198 759 | 164 350 | 2 385 | 15 810 | 9 535 |
-| json-joy | 505 | 1 837 175 | 24 551 | 36 181 | 179 965 | 540 | 1 270 | 5 245 |
-| yjs-v2 | 505 | 934 403 | 45 100 | 27 821 | 102 440 | 1 765 | 5 500 | 5 765 |
-| loro | 505 | 958 164 | 120 980 | 49 144 | 372 005 | 4 330 | 1 790 | 8 570 |
-| yjs-v1 | 505 | 1 260 102 | 61 348 | 37 641 | 101 880 | 1 540 | 5 265 | 5 460 |
-| loro-shallow | 505 | — | 130 060 | — | — | 27 160 | 2 090 | — |
+| pulsify | 505 | 615 855 | 18 591 | 15 627 | 72 145 | 620 | 755 | 1 040 |
+| json-joy | 505 | 1 837 175 | 24 551 | 36 181 | 175 350 | 540 | 1 265 | 5 120 |
+| yjs-v2 | 505 | 934 403 | 45 100 | 27 821 | 95 615 | 1 715 | 5 525 | 5 655 |
+| loro | 505 | 958 164 | 120 980 | 49 144 | 344 620 | 4 390 | 1 775 | 8 510 |
+| yjs-v1 | 505 | 1 260 102 | 61 348 | 37 641 | 95 495 | 1 480 | 5 275 | 5 300 |
+| loro-shallow | 505 | — | 130 060 | — | — | 27 565 | 2 080 | — |
 
 - **Export complet** : premier export de la réplique toujours en ligne, après la session. C'est ce que reçoit un nouveau client, et ce que stocke un serveur qui conserve un snapshot.
 - **Rattrapage** : la réplique partie à la moitié capture son vecteur, reçoit un seul delta des 3500 éditions manquées, l'importe et matérialise sa vue.
 - Ce que chaque export garde : Pulsify, son journal compacté : une seule ligne par champ non versionné (la dernière écriture gagnante), mais chaque insertion et suppression de liste, avec leurs métadonnées ; json-joy, la structure courante avec ses tombstones ; Yjs, la structure après GC des valeurs écrasées et des contenus supprimés ; Loro, tout l'historique compressé, ou seulement l'état pour `loro-shallow`, qui ne peut plus servir d'anciennes versions.
+
+### Avec tout l'historique
+
+La même session, sur un document dont chaque moteur garde tout l'historique et peut rendre n'importe quelle version passée : le document Pulsify est `versioned()`, json-joy tient un journal de patches (`Log`) et se synchronise par patches, Loro garde son historique comme toujours. Yjs ne sait pas reconstruire une version passée arbitraire et n'y figure pas, pas plus que `loro-shallow`. La réplique chargée depuis l'export doit reconstruire le document tel qu'il était à la moitié de la session ; **Version passée** mesure cette reconstruction depuis le document chargé.
+
+| Variante | Items finaux | Octets échangés pendant la session | Export complet (octets) | Rattrapage (octets) | Session (µs) | Export (µs) | Chargement + vue (µs) | Rattrapage (µs) | Version passée (µs) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| pulsify | 505 | 853 038 | 119 432 | 49 113 | 203 440 | 7 590 | 5 985 | 18 385 | 16 565 |
+| json-joy | 505 | 1 571 362 | 248 394 | 98 062 | 244 135 | 2 745 | 7 750 | 6 030 | 4 185 |
+| loro | 505 | 958 164 | 120 980 | 49 144 | 343 655 | 4 380 | 1 775 | 8 585 | 18 750 |
 
 ## Petits appels ou lot
 
@@ -164,27 +193,27 @@ Ces tableaux séparent le coût d'un appel, en particulier la traversée de la f
 
 | Opération | Moteur | Une par une (µs) | En lot (µs) | Gain du lot |
 | --- | --- | ---: | ---: | ---: |
-| Écriture scalaire | pulsify | 0.55 | 0.69 | 0.79× |
-| Écriture scalaire | json-joy | 0.38 | 0.42 | 0.91× |
-| Écriture scalaire | yjs-v2 | 1.39 | 0.32 | 4.29× |
-| Écriture scalaire | loro | 1.27 | 0.49 | 2.59× |
-| Ajout d'objet | pulsify | 2.55 | 1.81 | 1.41× |
-| Ajout d'objet | json-joy | 2.01 | 1.58 | 1.27× |
-| Ajout d'objet | yjs-v2 | 2.57 | 1.27 | 2.02× |
-| Ajout d'objet | loro | 4.56 | 3.49 | 1.30× |
-| Import de 16 deltas | pulsify | 61.56 | 60.62 | 1.02× |
-| Import de 16 deltas | json-joy | 48.44 | 50.94 | 0.95× |
-| Import de 16 deltas | yjs-v2 | 99.69 | 72.81 | 1.37× |
-| Import de 16 deltas | loro | 392.19 | 236.87 | 1.66× |
+| Écriture scalaire | pulsify | 0.54 | 0.64 | 0.84× |
+| Écriture scalaire | json-joy | 0.36 | 0.40 | 0.91× |
+| Écriture scalaire | yjs-v2 | 1.21 | 0.31 | 3.96× |
+| Écriture scalaire | loro | 1.16 | 0.47 | 2.46× |
+| Ajout d'objet | pulsify | 2.60 | 1.89 | 1.37× |
+| Ajout d'objet | json-joy | 1.96 | 1.59 | 1.23× |
+| Ajout d'objet | yjs-v2 | 2.34 | 1.21 | 1.93× |
+| Ajout d'objet | loro | 4.31 | 3.35 | 1.29× |
+| Import de 16 deltas | pulsify | 63.13 | 60.62 | 1.04× |
+| Import de 16 deltas | json-joy | 44.37 | 44.37 | 1.00× |
+| Import de 16 deltas | yjs-v2 | 98.75 | 69.69 | 1.42× |
+| Import de 16 deltas | loro | 356.56 | 215.31 | 1.66× |
 
 L'import seul et l'import suivi d'une vue JSON détachée de 1 000 items séparent le travail du moteur de la conversion du document en objets JavaScript, qui traverse la frontière WASM pour Loro.
 
 | Moteur | Import seul (µs) | Import + vue JSON (µs) | Part de la vue JSON |
 | --- | ---: | ---: | ---: |
-| pulsify | 780.00 | 846.25 | 8 % |
-| json-joy | 327.50 | 730.00 | 55 % |
-| yjs-v2 | 1045.00 | 1102.50 | 5 % |
-| loro | 200.00 | 2311.25 | 91 % |
+| pulsify | 758.75 | 782.50 | 3 % |
+| json-joy | 320.00 | 686.25 | 53 % |
+| yjs-v2 | 1031.25 | 1090.00 | 5 % |
+| loro | 180.00 | 2065.00 | 91 % |
 
 ## Isolation du coût des proxies
 
@@ -193,13 +222,13 @@ Le pipeline « sans proxy » utilise la même instance Pulsify et le même chemi
 | Scénario | json-joy natif | Pipeline Pulsify sans proxy | Pulsify avec proxy | Écart proxy − pipeline |
 | --- | ---: | ---: | ---: | ---: |
 | `proxy-overhead/read-count` | 0.02 | 0.01 | 0.05 | 0.04 |
-| `proxy-overhead/mutate-history-0` | 0.46 | 0.53 | 0.43 | -0.10 |
-| `proxy-overhead/mutate-history-1000` | 0.47 | 0.33 | 0.37 | 0.04 |
-| `proxy-overhead/mutate-history-5000` | 0.45 | 0.32 | 0.35 | 0.03 |
+| `proxy-overhead/mutate-history-0` | 0.50 | 0.54 | 0.43 | -0.10 |
+| `proxy-overhead/mutate-history-1000` | 0.37 | 0.28 | 0.32 | 0.04 |
+| `proxy-overhead/mutate-history-5000` | 0.42 | 0.28 | 0.32 | 0.04 |
 
 Les écarts sont des différences de médianes observées, pas un profil instruction par instruction. Un petit écart ou un écart négatif peut être du bruit ou une différence d'optimisation JIT. L'écart public − direct inclut aussi les contrôles et conversions du setter public.
 
-Sur la mutation scalaire sans historique préparé, l’API publique Pulsify prend 0.95 fois le temps de json-joy natif. L'écart proxy − pipeline est de -0.10 µs, soit -18.52 % du pipeline sans proxy. Le moteur Pulsify sans proxy prend 1.17 fois le temps natif : ce scénario distingue le coût du chemin public et celui de la mutation interne. Cette décomposition concerne le champ scalaire mis en cache, pas toutes les opérations de listes ou la création des vues.
+Sur la mutation scalaire sans historique préparé, l’API publique Pulsify prend 0.86 fois le temps de json-joy natif. L'écart proxy − pipeline est de -0.10 µs, soit -19.40 % du pipeline sans proxy. Le moteur Pulsify sans proxy prend 1.07 fois le temps natif : ce scénario distingue le coût du chemin public et celui de la mutation interne. Cette décomposition concerne le champ scalaire mis en cache, pas toutes les opérations de listes ou la création des vues.
 
 Pulsify utilise son propre moteur : registres LWW pour les champs et RGA pour les listes. Aucun moteur json-joy ou Yjs ne se trouve dans son chemin d’exécution. L’import prévalide les références et modifications puis applique chaque patch, sans cloner le document entier. Le journal ne garde que la dernière écriture gagnante d’un champ non versionné, mais chaque écriture d’un champ `versioned()` et chaque opération de liste ; le transport v3 négocié peut condenser les valeurs scalaires écrasées.
 
@@ -231,6 +260,11 @@ Pulsify utilise son propre moteur : registres LWW pour les champs et RGA pour le
 - `aged-encode/8-peers` : The aged document's first full export from its always-online replica, history included where the engine keeps it; loro-shallow drops Loro's history. The session is outside timing.
 - `aged-load+materialize/8-peers` : A new replica imports the aged document's full export and materializes a detached JSON view. The session and the export are outside timing.
 - `aged-catch-up/8-peers` : The replica that left halfway catches up: vector capture, one delta of the 3500 edits it missed, import and materialization. The session is outside timing.
+- `aged-versioned-session/8-peers` : 8 replicas of a 100-item document edit offline in 20 rounds of 50 edits each (40% item field, 25% count, 10% title, 15% append, 10% delete, from one seeded script), then merge through a ninth always-online replica after every round; the last replica leaves after round 10. Times the whole session, 7500 edits and their merges; bytes are every delta exchanged. The whole history is kept: Pulsify's document is `versioned()`, json-joy keeps a patch log and syncs by patches, Loro as always; a replica loaded from the export must rebuild the document as it was halfway.
+- `aged-versioned-encode/8-peers` : The aged document's first full export from its always-online replica, history included where the engine keeps it. The session is outside timing. The whole history is kept: Pulsify's document is `versioned()`, json-joy keeps a patch log and syncs by patches, Loro as always; a replica loaded from the export must rebuild the document as it was halfway.
+- `aged-versioned-load+materialize/8-peers` : A new replica imports the aged document's full export and materializes a detached JSON view. The session and the export are outside timing. The whole history is kept: Pulsify's document is `versioned()`, json-joy keeps a patch log and syncs by patches, Loro as always; a replica loaded from the export must rebuild the document as it was halfway.
+- `aged-versioned-catch-up/8-peers` : The replica that left halfway catches up: vector capture, one delta of the 3500 edits it missed, import and materialization. The session is outside timing. The whole history is kept: Pulsify's document is `versioned()`, json-joy keeps a patch log and syncs by patches, Loro as always; a replica loaded from the export must rebuild the document as it was halfway.
+- `aged-versioned-checkout/8-peers` : A replica loaded from the full export of the aged document, whose whole history is kept, rebuilds the document as it was halfway through the session and materializes it. The session, the export and the load are outside timing.
 - `proxy-overhead/read-count` : Same cached nested field, native API versus the Pulsify pipeline bypassing proxies versus the public proxy.
 - `proxy-overhead/mutate-history-0` : Native json-joy versus identical Pulsify commit/native-journal pipeline with and without proxy traps; no encoding during local writes, encoded rows are verified identical after export.
 - `proxy-overhead/mutate-history-1000` : Native json-joy versus identical Pulsify commit/native-journal pipeline with and without proxy traps; no encoding during local writes, encoded rows are verified identical after export.
@@ -264,408 +298,453 @@ La méthode et les adaptateurs ont été contrôlés par un [agent indépendant]
 
 | Runtime | Scénario | Variante | Échantillons | États × itérations | Médiane µs/op | p95 des moyennes µs/op | Min µs/op | Max µs/op | Octets/op |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| chrome | `create/10` | pulsify | 25 | 5 × 20 | 16.45 | 16.80 | 14.20 | 16.85 | — |
-| chrome | `create/10` | json-joy | 25 | 5 × 20 | 22.10 | 23.25 | 17.10 | 23.90 | — |
-| chrome | `create/10` | yjs-v2 | 25 | 5 × 20 | 30.45 | 31.20 | 29.30 | 31.80 | — |
-| chrome | `create/10` | loro | 25 | 5 × 20 | 49.70 | 55.70 | 47.75 | 56.75 | — |
-| chrome | `create+encode/10` | pulsify | 25 | 5 × 20 | 21.20 | 21.85 | 20.60 | 22.75 | 284.00 |
-| chrome | `create+encode/10` | json-joy | 25 | 5 × 20 | 19.40 | 22.10 | 17.85 | 25.85 | 439.00 |
-| chrome | `create+encode/10` | yjs-v2 | 25 | 5 × 20 | 50.10 | 52.10 | 45.35 | 54.65 | 449.00 |
-| chrome | `create+encode/10` | loro | 25 | 5 × 20 | 95.05 | 101.30 | 92.35 | 105.00 | 1030.00 |
-| chrome | `create+encode/10` | yjs-v1 | 25 | 5 × 20 | 44.10 | 46.30 | 38.70 | 47.30 | 593.00 |
-| chrome | `create/1000` | pulsify | 25 | 2 × 2 | 776.25 | 807.50 | 730.00 | 827.50 | — |
-| chrome | `create/1000` | json-joy | 25 | 2 × 2 | 1091.25 | 1147.50 | 1050.00 | 1150.00 | — |
-| chrome | `create/1000` | yjs-v2 | 25 | 2 × 2 | 606.25 | 747.50 | 473.75 | 760.00 | — |
-| chrome | `create/1000` | loro | 25 | 2 × 2 | 3340.00 | 3462.50 | 3286.25 | 3466.25 | — |
-| chrome | `create+encode/1000` | pulsify | 25 | 2 × 2 | 842.50 | 892.50 | 822.50 | 1086.25 | 17027.00 |
-| chrome | `create+encode/1000` | json-joy | 25 | 2 × 2 | 1405.00 | 1506.25 | 1356.25 | 1582.50 | 36766.00 |
-| chrome | `create+encode/1000` | yjs-v2 | 25 | 2 × 2 | 1170.00 | 1431.25 | 926.25 | 1522.50 | 30012.00 |
-| chrome | `create+encode/1000` | loro | 25 | 2 × 2 | 5135.00 | 5631.25 | 5041.25 | 5777.50 | 49733.00 |
-| chrome | `create+encode/1000` | yjs-v1 | 25 | 2 × 2 | 1270.00 | 1472.50 | 1083.75 | 1647.50 | 47879.00 |
-| chrome | `export-first/1000` | pulsify | 25 | 16 × 1 | 45.94 | 54.69 | 42.19 | 55.00 | 17027.00 |
-| chrome | `export-first/1000` | json-joy | 25 | 16 × 1 | 311.25 | 342.19 | 296.56 | 343.44 | 36766.00 |
-| chrome | `export-first/1000` | yjs-v2 | 25 | 16 × 1 | 505.63 | 559.69 | 470.31 | 602.81 | 30012.00 |
-| chrome | `export-first/1000` | loro | 25 | 16 × 1 | 1891.88 | 2146.87 | 1729.38 | 2165.94 | 49733.00 |
-| chrome | `export-first/1000` | yjs-v1 | 25 | 16 × 1 | 703.75 | 766.25 | 630.62 | 771.87 | 47879.00 |
-| chrome | `export-repeat/1000` | pulsify | 25 | 40 × 1 | 7.00 | 8.50 | 6.00 | 8.62 | 17027.00 |
-| chrome | `export-repeat/1000` | json-joy | 25 | 40 × 1 | 306.88 | 332.87 | 293.13 | 336.38 | 36766.00 |
-| chrome | `export-repeat/1000` | yjs-v2 | 25 | 40 × 1 | 413.63 | 473.87 | 376.50 | 487.13 | 30012.00 |
-| chrome | `export-repeat/1000` | loro | 25 | 40 × 1 | 54.75 | 62.12 | 52.75 | 62.38 | 49733.00 |
-| chrome | `export-repeat/1000` | yjs-v1 | 25 | 40 × 1 | 684.00 | 745.50 | 602.75 | 758.37 | 47879.00 |
-| chrome | `read-count/10` | pulsify | 25 | 1 × 100000 | 0.05 | 0.06 | 0.05 | 0.06 | — |
-| chrome | `read-count/10` | json-joy | 25 | 1 × 100000 | 0.02 | 0.02 | 0.01 | 0.02 | — |
-| chrome | `read-count/10` | yjs-v2 | 25 | 1 × 100000 | 0.02 | 0.02 | 0.01 | 0.02 | — |
-| chrome | `read-count/10` | loro | 25 | 1 × 100000 | 0.16 | 0.17 | 0.15 | 0.18 | — |
-| chrome | `mutate/history-0` | pulsify | 25 | 40 × 200 | 0.55 | 0.63 | 0.40 | 0.93 | — |
-| chrome | `mutate/history-0` | json-joy | 25 | 40 × 200 | 0.38 | 0.43 | 0.35 | 0.44 | — |
-| chrome | `mutate/history-0` | yjs-v2 | 25 | 40 × 200 | 1.39 | 1.47 | 1.11 | 1.52 | — |
-| chrome | `mutate/history-0` | loro | 25 | 40 × 200 | 1.27 | 1.34 | 1.15 | 1.38 | — |
-| chrome | `mutate/history-1000` | pulsify | 25 | 40 × 200 | 0.32 | 0.36 | 0.30 | 0.44 | — |
-| chrome | `mutate/history-1000` | json-joy | 25 | 40 × 200 | 0.43 | 0.48 | 0.28 | 0.52 | — |
-| chrome | `mutate/history-1000` | yjs-v2 | 25 | 40 × 200 | 1.32 | 1.53 | 1.15 | 1.65 | — |
-| chrome | `mutate/history-1000` | loro | 25 | 40 × 200 | 1.25 | 1.33 | 1.11 | 1.37 | — |
-| chrome | `mutate/history-5000` | pulsify | 25 | 40 × 200 | 0.30 | 0.36 | 0.29 | 0.39 | — |
-| chrome | `mutate/history-5000` | json-joy | 25 | 40 × 200 | 0.44 | 0.48 | 0.43 | 0.49 | — |
-| chrome | `mutate/history-5000` | yjs-v2 | 25 | 40 × 200 | 1.20 | 1.36 | 1.16 | 1.39 | — |
-| chrome | `mutate/history-5000` | loro | 25 | 40 × 200 | 1.17 | 1.31 | 1.11 | 1.31 | — |
-| chrome | `batch-mutate/100` | pulsify | 25 | 8 × 10 | 0.69 | 0.76 | 0.36 | 0.79 | — |
-| chrome | `batch-mutate/100` | json-joy | 25 | 8 × 10 | 0.42 | 0.45 | 0.37 | 0.46 | — |
-| chrome | `batch-mutate/100` | yjs-v2 | 25 | 8 × 10 | 0.32 | 0.36 | 0.28 | 0.36 | — |
-| chrome | `batch-mutate/100` | loro | 25 | 8 × 10 | 0.49 | 0.52 | 0.47 | 0.54 | — |
-| chrome | `list-append/10` | pulsify | 25 | 10 × 100 | 2.55 | 2.89 | 1.11 | 3.04 | — |
-| chrome | `list-append/10` | json-joy | 25 | 10 × 100 | 2.01 | 2.26 | 1.75 | 2.42 | — |
-| chrome | `list-append/10` | yjs-v2 | 25 | 10 × 100 | 2.57 | 2.72 | 1.97 | 2.80 | — |
-| chrome | `list-append/10` | loro | 25 | 10 × 100 | 4.56 | 4.91 | 4.26 | 4.96 | — |
-| chrome | `batch-append/100` | pulsify | 25 | 4 × 5 | 1.81 | 1.99 | 1.21 | 2.69 | — |
-| chrome | `batch-append/100` | json-joy | 25 | 4 × 5 | 1.58 | 1.75 | 1.39 | 1.86 | — |
-| chrome | `batch-append/100` | yjs-v2 | 25 | 4 × 5 | 1.27 | 1.47 | 1.03 | 1.69 | — |
-| chrome | `batch-append/100` | loro | 25 | 4 × 5 | 3.49 | 4.08 | 3.34 | 4.11 | — |
-| chrome | `edit+encode/10` | pulsify | 25 | 8 × 100 | 3.63 | 3.83 | 3.52 | 3.84 | 104.00 |
-| chrome | `edit+encode/10` | json-joy | 25 | 8 × 100 | 3.79 | 4.16 | 3.02 | 4.19 | 58.79 |
-| chrome | `edit+encode/10` | yjs-v2 | 25 | 8 × 100 | 10.47 | 11.24 | 9.46 | 11.52 | 33.44 |
-| chrome | `edit+encode/10` | loro | 25 | 8 × 100 | 8.14 | 9.09 | 7.54 | 9.15 | 86.57 |
-| chrome | `edit+encode/10` | yjs-v1 | 25 | 8 × 100 | 4.69 | 5.23 | 4.00 | 5.26 | 23.54 |
-| chrome | `delta-roundtrip/10` | pulsify | 25 | 8 × 50 | 8.13 | 8.66 | 7.56 | 9.15 | 104.00 |
-| chrome | `delta-roundtrip/10` | json-joy | 25 | 8 × 50 | 6.89 | 7.89 | 6.24 | 8.35 | 63.88 |
-| chrome | `delta-roundtrip/10` | yjs-v2 | 25 | 8 × 50 | 17.03 | 18.54 | 14.79 | 18.83 | 32.94 |
-| chrome | `delta-roundtrip/10` | loro | 25 | 8 × 50 | 17.65 | 18.60 | 16.44 | 19.10 | 86.00 |
-| chrome | `delta-roundtrip/10` | yjs-v1 | 25 | 8 × 50 | 9.14 | 9.65 | 7.24 | 9.87 | 22.96 |
-| chrome | `delta-roundtrip/1000` | pulsify | 25 | 16 × 5 | 14.00 | 16.06 | 12.31 | 19.88 | 104.00 |
-| chrome | `delta-roundtrip/1000` | json-joy | 25 | 16 × 5 | 153.44 | 162.25 | 134.19 | 170.94 | 70.60 |
-| chrome | `delta-roundtrip/1000` | yjs-v2 | 25 | 16 × 5 | 35.94 | 40.75 | 28.50 | 41.69 | 34.20 |
-| chrome | `delta-roundtrip/1000` | loro | 25 | 16 × 5 | 31.06 | 33.06 | 28.75 | 33.38 | 88.00 |
-| chrome | `delta-roundtrip/1000` | yjs-v1 | 25 | 16 × 5 | 26.19 | 33.56 | 19.50 | 34.69 | 25.20 |
-| chrome | `initial-load+materialize/10` | pulsify | 25 | 8 × 10 | 22.06 | 24.50 | 21.56 | 25.63 | 284.00 |
-| chrome | `initial-load+materialize/10` | json-joy | 25 | 8 × 10 | 11.94 | 14.44 | 11.06 | 14.81 | 439.00 |
-| chrome | `initial-load+materialize/10` | yjs-v2 | 25 | 8 × 10 | 45.81 | 47.69 | 38.00 | 47.81 | 449.00 |
-| chrome | `initial-load+materialize/10` | loro | 25 | 8 × 10 | 45.69 | 49.00 | 44.31 | 49.06 | 1030.00 |
-| chrome | `initial-load+materialize/10` | yjs-v1 | 25 | 8 × 10 | 45.75 | 47.87 | 37.00 | 48.12 | 593.00 |
-| chrome | `initial-load/1000` | pulsify | 25 | 2 × 2 | 780.00 | 888.75 | 747.50 | 923.75 | 17027.00 |
-| chrome | `initial-load/1000` | json-joy | 25 | 2 × 2 | 327.50 | 396.25 | 306.25 | 462.50 | 36766.00 |
-| chrome | `initial-load/1000` | yjs-v2 | 25 | 2 × 2 | 1045.00 | 1180.00 | 875.00 | 1241.25 | 30012.00 |
-| chrome | `initial-load/1000` | loro | 25 | 2 × 2 | 200.00 | 228.75 | 180.00 | 236.25 | 49733.00 |
-| chrome | `initial-load/1000` | yjs-v1 | 25 | 2 × 2 | 1237.50 | 1346.25 | 1105.00 | 1390.00 | 47879.00 |
-| chrome | `initial-load+materialize/1000` | pulsify | 25 | 2 × 2 | 846.25 | 942.50 | 767.50 | 962.50 | 17027.00 |
-| chrome | `initial-load+materialize/1000` | json-joy | 25 | 2 × 2 | 730.00 | 815.00 | 681.25 | 816.25 | 36766.00 |
-| chrome | `initial-load+materialize/1000` | yjs-v2 | 25 | 2 × 2 | 1102.50 | 1230.00 | 961.25 | 1241.25 | 30012.00 |
-| chrome | `initial-load+materialize/1000` | loro | 25 | 2 × 2 | 2311.25 | 2438.75 | 2115.00 | 2532.50 | 49733.00 |
-| chrome | `initial-load+materialize/1000` | yjs-v1 | 25 | 2 × 2 | 1338.75 | 1501.25 | 1128.75 | 1530.00 | 47879.00 |
-| chrome | `offline-merge/100-per-peer` | pulsify | 25 | 16 × 1 | 41.87 | 50.31 | 35.94 | 52.19 | 505.00 |
-| chrome | `offline-merge/100-per-peer` | json-joy | 25 | 16 × 1 | 35.94 | 43.44 | 30.94 | 47.19 | 139.00 |
-| chrome | `offline-merge/100-per-peer` | yjs-v2 | 25 | 16 × 1 | 70.00 | 84.69 | 58.75 | 85.63 | 97.00 |
-| chrome | `offline-merge/100-per-peer` | loro | 25 | 16 × 1 | 192.19 | 233.44 | 167.81 | 248.75 | 1624.00 |
-| chrome | `offline-merge/100-per-peer` | yjs-v1 | 25 | 16 × 1 | 49.06 | 55.94 | 35.94 | 60.31 | 75.00 |
-| chrome | `upstream-map-conflict/16-peers` | pulsify | 25 | 16 × 1 | 61.56 | 69.06 | 54.38 | 72.50 | 1728.00 |
-| chrome | `upstream-map-conflict/16-peers` | json-joy | 25 | 16 × 1 | 48.44 | 60.31 | 36.88 | 63.75 | 1024.00 |
-| chrome | `upstream-map-conflict/16-peers` | yjs-v2 | 25 | 16 × 1 | 99.69 | 114.06 | 87.50 | 116.25 | 512.00 |
-| chrome | `upstream-map-conflict/16-peers` | loro | 25 | 16 × 1 | 392.19 | 424.38 | 351.87 | 433.13 | 1536.00 |
-| chrome | `upstream-map-conflict/16-peers` | yjs-v1 | 25 | 16 × 1 | 77.50 | 88.44 | 62.81 | 97.19 | 336.00 |
-| chrome | `upstream-map-conflict-batch/16-peers` | pulsify | 25 | 16 × 1 | 60.62 | 67.19 | 54.69 | 75.00 | 1728.00 |
-| chrome | `upstream-map-conflict-batch/16-peers` | json-joy | 25 | 16 × 1 | 50.94 | 59.69 | 44.69 | 60.62 | 1024.00 |
-| chrome | `upstream-map-conflict-batch/16-peers` | yjs-v2 | 25 | 16 × 1 | 72.81 | 77.19 | 45.63 | 78.44 | 512.00 |
-| chrome | `upstream-map-conflict-batch/16-peers` | loro | 25 | 16 × 1 | 236.87 | 251.25 | 222.19 | 252.81 | 1536.00 |
-| chrome | `upstream-map-conflict-batch/16-peers` | yjs-v1 | 25 | 16 × 1 | 51.88 | 58.44 | 41.87 | 60.62 | 336.00 |
-| chrome | `aged-session/8-peers` | pulsify | 10 | 1 × 1 | 164350.00 | 196930.00 | 149050.00 | 196930.00 | 4415728.00 |
-| chrome | `aged-session/8-peers` | json-joy | 10 | 1 × 1 | 179965.00 | 205330.00 | 175040.00 | 205330.00 | 1837175.00 |
-| chrome | `aged-session/8-peers` | yjs-v2 | 10 | 1 × 1 | 102440.00 | 117205.00 | 94145.00 | 117205.00 | 934403.00 |
-| chrome | `aged-session/8-peers` | loro | 10 | 1 × 1 | 372005.00 | 412160.00 | 356905.00 | 412160.00 | 958164.00 |
-| chrome | `aged-session/8-peers` | yjs-v1 | 10 | 1 × 1 | 101880.00 | 137115.00 | 94545.00 | 137115.00 | 1260102.00 |
-| chrome | `aged-encode/8-peers` | pulsify | 10 | 1 × 1 | 2385.00 | 2655.00 | 2350.00 | 2655.00 | 383432.00 |
-| chrome | `aged-encode/8-peers` | json-joy | 10 | 1 × 1 | 540.00 | 630.00 | 505.00 | 630.00 | 24551.00 |
-| chrome | `aged-encode/8-peers` | yjs-v2 | 10 | 1 × 1 | 1765.00 | 2190.00 | 1685.00 | 2190.00 | 45100.00 |
-| chrome | `aged-encode/8-peers` | loro | 10 | 1 × 1 | 4330.00 | 4750.00 | 4225.00 | 4750.00 | 120980.00 |
-| chrome | `aged-encode/8-peers` | yjs-v1 | 10 | 1 × 1 | 1540.00 | 1685.00 | 1475.00 | 1685.00 | 61348.00 |
-| chrome | `aged-encode/8-peers` | loro-shallow | 10 | 1 × 1 | 27160.00 | 30065.00 | 26695.00 | 30065.00 | 130060.00 |
-| chrome | `aged-load+materialize/8-peers` | pulsify | 10 | 1 × 1 | 15810.00 | 17605.00 | 13170.00 | 17605.00 | 383432.00 |
-| chrome | `aged-load+materialize/8-peers` | json-joy | 10 | 1 × 1 | 1270.00 | 1470.00 | 1180.00 | 1470.00 | 24551.00 |
-| chrome | `aged-load+materialize/8-peers` | yjs-v2 | 10 | 1 × 1 | 5500.00 | 5640.00 | 5270.00 | 5640.00 | 45100.00 |
-| chrome | `aged-load+materialize/8-peers` | loro | 10 | 1 × 1 | 1790.00 | 1860.00 | 1710.00 | 1860.00 | 120980.00 |
-| chrome | `aged-load+materialize/8-peers` | yjs-v1 | 10 | 1 × 1 | 5265.00 | 5935.00 | 5110.00 | 5935.00 | 61348.00 |
-| chrome | `aged-load+materialize/8-peers` | loro-shallow | 10 | 1 × 1 | 2090.00 | 2220.00 | 2045.00 | 2220.00 | 130060.00 |
-| chrome | `aged-catch-up/8-peers` | pulsify | 10 | 1 × 1 | 9535.00 | 10135.00 | 9000.00 | 10135.00 | 198759.00 |
-| chrome | `aged-catch-up/8-peers` | json-joy | 10 | 1 × 1 | 5245.00 | 5870.00 | 5055.00 | 5870.00 | 36181.00 |
-| chrome | `aged-catch-up/8-peers` | yjs-v2 | 10 | 1 × 1 | 5765.00 | 6215.00 | 5265.00 | 6215.00 | 27821.00 |
-| chrome | `aged-catch-up/8-peers` | loro | 10 | 1 × 1 | 8570.00 | 8980.00 | 8205.00 | 8980.00 | 49144.00 |
-| chrome | `aged-catch-up/8-peers` | yjs-v1 | 10 | 1 × 1 | 5460.00 | 6590.00 | 5115.00 | 6590.00 | 37641.00 |
-| chrome | `proxy-overhead/read-count` | native-json-joy | 25 | 1 × 100000 | 0.02 | 0.02 | 0.01 | 0.02 | — |
+| chrome | `create/10` | pulsify | 25 | 5 × 20 | 16.30 | 16.75 | 13.95 | 16.90 | — |
+| chrome | `create/10` | json-joy | 25 | 5 × 20 | 21.90 | 24.00 | 16.45 | 28.30 | — |
+| chrome | `create/10` | yjs-v2 | 25 | 5 × 20 | 29.80 | 31.55 | 27.30 | 31.55 | — |
+| chrome | `create/10` | loro | 25 | 5 × 20 | 49.00 | 54.45 | 45.90 | 57.55 | — |
+| chrome | `create+encode/10` | pulsify | 25 | 5 × 20 | 21.20 | 22.15 | 20.20 | 22.15 | 284.00 |
+| chrome | `create+encode/10` | json-joy | 25 | 5 × 20 | 19.25 | 21.00 | 18.00 | 26.95 | 439.00 |
+| chrome | `create+encode/10` | yjs-v2 | 25 | 5 × 20 | 50.80 | 54.85 | 44.15 | 56.45 | 449.00 |
+| chrome | `create+encode/10` | loro | 25 | 5 × 20 | 95.90 | 99.90 | 92.45 | 101.25 | 1030.00 |
+| chrome | `create+encode/10` | yjs-v1 | 25 | 5 × 20 | 45.10 | 49.05 | 39.10 | 50.75 | 593.00 |
+| chrome | `create/1000` | pulsify | 25 | 2 × 2 | 742.50 | 768.75 | 685.00 | 785.00 | — |
+| chrome | `create/1000` | json-joy | 25 | 2 × 2 | 1081.25 | 1126.25 | 1055.00 | 1146.25 | — |
+| chrome | `create/1000` | yjs-v2 | 25 | 2 × 2 | 610.00 | 768.75 | 476.25 | 861.25 | — |
+| chrome | `create/1000` | loro | 25 | 2 × 2 | 3372.50 | 3411.25 | 3320.00 | 3482.50 | — |
+| chrome | `create+encode/1000` | pulsify | 25 | 2 × 2 | 811.25 | 841.25 | 790.00 | 930.00 | 17027.00 |
+| chrome | `create+encode/1000` | json-joy | 25 | 2 × 2 | 1403.75 | 1461.25 | 1360.00 | 1468.75 | 36766.00 |
+| chrome | `create+encode/1000` | yjs-v2 | 25 | 2 × 2 | 1233.75 | 1500.00 | 905.00 | 1506.25 | 30012.00 |
+| chrome | `create+encode/1000` | loro | 25 | 2 × 2 | 5200.00 | 5300.00 | 5041.25 | 5332.50 | 49733.00 |
+| chrome | `create+encode/1000` | yjs-v1 | 25 | 2 × 2 | 1378.75 | 1541.25 | 1048.75 | 1616.25 | 47879.00 |
+| chrome | `export-first/1000` | pulsify | 25 | 16 × 1 | 43.75 | 46.25 | 42.50 | 46.56 | 17027.00 |
+| chrome | `export-first/1000` | json-joy | 25 | 16 × 1 | 304.38 | 323.13 | 293.44 | 323.13 | 36766.00 |
+| chrome | `export-first/1000` | yjs-v2 | 25 | 16 × 1 | 496.25 | 542.50 | 475.31 | 560.31 | 30012.00 |
+| chrome | `export-first/1000` | loro | 25 | 16 × 1 | 1771.25 | 1789.37 | 1723.75 | 1822.81 | 49733.00 |
+| chrome | `export-first/1000` | yjs-v1 | 25 | 16 × 1 | 670.94 | 709.06 | 626.88 | 714.69 | 47879.00 |
+| chrome | `export-repeat/1000` | pulsify | 25 | 40 × 1 | 6.00 | 6.25 | 5.12 | 8.38 | 17027.00 |
+| chrome | `export-repeat/1000` | json-joy | 25 | 40 × 1 | 299.00 | 309.38 | 289.13 | 312.63 | 36766.00 |
+| chrome | `export-repeat/1000` | yjs-v2 | 25 | 40 × 1 | 398.63 | 461.37 | 371.88 | 508.62 | 30012.00 |
+| chrome | `export-repeat/1000` | loro | 25 | 40 × 1 | 54.50 | 58.50 | 52.87 | 59.25 | 49733.00 |
+| chrome | `export-repeat/1000` | yjs-v1 | 25 | 40 × 1 | 606.13 | 650.62 | 568.75 | 657.00 | 47879.00 |
+| chrome | `read-count/10` | pulsify | 25 | 1 × 100000 | 0.05 | 0.05 | 0.04 | 0.05 | — |
+| chrome | `read-count/10` | json-joy | 25 | 1 × 100000 | 0.01 | 0.02 | 0.01 | 0.02 | — |
+| chrome | `read-count/10` | yjs-v2 | 25 | 1 × 100000 | 0.01 | 0.02 | 0.01 | 0.02 | — |
+| chrome | `read-count/10` | loro | 25 | 1 × 100000 | 0.15 | 0.15 | 0.14 | 0.15 | — |
+| chrome | `mutate/history-0` | pulsify | 25 | 40 × 200 | 0.54 | 0.55 | 0.39 | 0.56 | — |
+| chrome | `mutate/history-0` | json-joy | 25 | 40 × 200 | 0.36 | 0.38 | 0.35 | 0.58 | — |
+| chrome | `mutate/history-0` | yjs-v2 | 25 | 40 × 200 | 1.21 | 1.23 | 1.13 | 1.24 | — |
+| chrome | `mutate/history-0` | loro | 25 | 40 × 200 | 1.16 | 1.18 | 1.15 | 1.19 | — |
+| chrome | `mutate/history-1000` | pulsify | 25 | 40 × 200 | 0.29 | 0.30 | 0.28 | 0.30 | — |
+| chrome | `mutate/history-1000` | json-joy | 25 | 40 × 200 | 0.43 | 0.44 | 0.29 | 0.45 | — |
+| chrome | `mutate/history-1000` | yjs-v2 | 25 | 40 × 200 | 1.17 | 1.23 | 1.14 | 1.25 | — |
+| chrome | `mutate/history-1000` | loro | 25 | 40 × 200 | 1.14 | 1.16 | 1.11 | 1.16 | — |
+| chrome | `mutate/history-5000` | pulsify | 25 | 40 × 200 | 0.29 | 0.30 | 0.29 | 0.31 | — |
+| chrome | `mutate/history-5000` | json-joy | 25 | 40 × 200 | 0.43 | 0.44 | 0.42 | 0.44 | — |
+| chrome | `mutate/history-5000` | yjs-v2 | 25 | 40 × 200 | 1.17 | 1.19 | 1.15 | 1.22 | — |
+| chrome | `mutate/history-5000` | loro | 25 | 40 × 200 | 1.13 | 1.17 | 1.11 | 1.19 | — |
+| chrome | `batch-mutate/100` | pulsify | 25 | 8 × 10 | 0.64 | 0.66 | 0.35 | 0.66 | — |
+| chrome | `batch-mutate/100` | json-joy | 25 | 8 × 10 | 0.40 | 0.40 | 0.36 | 0.41 | — |
+| chrome | `batch-mutate/100` | yjs-v2 | 25 | 8 × 10 | 0.31 | 0.31 | 0.26 | 0.32 | — |
+| chrome | `batch-mutate/100` | loro | 25 | 8 × 10 | 0.47 | 0.48 | 0.47 | 0.48 | — |
+| chrome | `list-append/10` | pulsify | 25 | 10 × 100 | 2.60 | 2.69 | 1.12 | 2.72 | — |
+| chrome | `list-append/10` | json-joy | 25 | 10 × 100 | 1.96 | 2.08 | 1.73 | 2.09 | — |
+| chrome | `list-append/10` | yjs-v2 | 25 | 10 × 100 | 2.34 | 2.40 | 1.91 | 2.44 | — |
+| chrome | `list-append/10` | loro | 25 | 10 × 100 | 4.31 | 4.38 | 4.24 | 4.42 | — |
+| chrome | `batch-append/100` | pulsify | 25 | 4 × 5 | 1.89 | 1.92 | 1.27 | 1.93 | — |
+| chrome | `batch-append/100` | json-joy | 25 | 4 × 5 | 1.59 | 1.63 | 1.38 | 1.63 | — |
+| chrome | `batch-append/100` | yjs-v2 | 25 | 4 × 5 | 1.21 | 1.25 | 1.01 | 1.27 | — |
+| chrome | `batch-append/100` | loro | 25 | 4 × 5 | 3.35 | 3.42 | 3.32 | 3.43 | — |
+| chrome | `edit+encode/10` | pulsify | 25 | 8 × 100 | 2.48 | 2.54 | 2.36 | 2.55 | 24.00 |
+| chrome | `edit+encode/10` | json-joy | 25 | 8 × 100 | 3.67 | 3.77 | 2.94 | 3.83 | 58.79 |
+| chrome | `edit+encode/10` | yjs-v2 | 25 | 8 × 100 | 9.63 | 10.26 | 9.09 | 10.40 | 33.44 |
+| chrome | `edit+encode/10` | loro | 25 | 8 × 100 | 7.82 | 8.09 | 7.49 | 8.31 | 86.57 |
+| chrome | `edit+encode/10` | yjs-v1 | 25 | 8 × 100 | 4.46 | 4.62 | 3.73 | 4.63 | 23.54 |
+| chrome | `delta-roundtrip/10` | pulsify | 25 | 8 × 50 | 6.62 | 7.06 | 6.40 | 7.09 | 24.00 |
+| chrome | `delta-roundtrip/10` | json-joy | 25 | 8 × 50 | 6.66 | 6.96 | 5.96 | 7.10 | 63.88 |
+| chrome | `delta-roundtrip/10` | yjs-v2 | 25 | 8 × 50 | 15.61 | 16.46 | 14.01 | 16.68 | 32.94 |
+| chrome | `delta-roundtrip/10` | loro | 25 | 8 × 50 | 16.15 | 16.99 | 15.61 | 17.50 | 86.00 |
+| chrome | `delta-roundtrip/10` | yjs-v1 | 25 | 8 × 50 | 8.55 | 8.95 | 6.85 | 8.96 | 22.96 |
+| chrome | `delta-roundtrip/1000` | pulsify | 25 | 16 × 5 | 12.19 | 13.56 | 11.25 | 13.69 | 24.00 |
+| chrome | `delta-roundtrip/1000` | json-joy | 25 | 16 × 5 | 141.50 | 145.44 | 135.75 | 147.25 | 70.60 |
+| chrome | `delta-roundtrip/1000` | yjs-v2 | 25 | 16 × 5 | 33.44 | 37.75 | 29.44 | 39.12 | 34.20 |
+| chrome | `delta-roundtrip/1000` | loro | 25 | 16 × 5 | 30.06 | 33.44 | 28.06 | 34.69 | 88.00 |
+| chrome | `delta-roundtrip/1000` | yjs-v1 | 25 | 16 × 5 | 24.87 | 26.69 | 19.37 | 28.69 | 25.20 |
+| chrome | `initial-load+materialize/10` | pulsify | 25 | 8 × 10 | 22.94 | 23.56 | 22.12 | 23.75 | 284.00 |
+| chrome | `initial-load+materialize/10` | json-joy | 25 | 8 × 10 | 11.69 | 12.12 | 11.19 | 12.37 | 439.00 |
+| chrome | `initial-load+materialize/10` | yjs-v2 | 25 | 8 × 10 | 46.19 | 47.69 | 39.31 | 48.19 | 449.00 |
+| chrome | `initial-load+materialize/10` | loro | 25 | 8 × 10 | 44.81 | 45.81 | 43.75 | 47.00 | 1030.00 |
+| chrome | `initial-load+materialize/10` | yjs-v1 | 25 | 8 × 10 | 45.94 | 47.19 | 37.12 | 47.56 | 593.00 |
+| chrome | `initial-load/1000` | pulsify | 25 | 2 × 2 | 758.75 | 787.50 | 747.50 | 790.00 | 17027.00 |
+| chrome | `initial-load/1000` | json-joy | 25 | 2 × 2 | 320.00 | 327.50 | 307.50 | 412.50 | 36766.00 |
+| chrome | `initial-load/1000` | yjs-v2 | 25 | 2 × 2 | 1031.25 | 1073.75 | 892.50 | 1106.25 | 30012.00 |
+| chrome | `initial-load/1000` | loro | 25 | 2 × 2 | 180.00 | 186.25 | 171.25 | 190.00 | 49733.00 |
+| chrome | `initial-load/1000` | yjs-v1 | 25 | 2 × 2 | 1196.25 | 1220.00 | 1015.00 | 1230.00 | 47879.00 |
+| chrome | `initial-load+materialize/1000` | pulsify | 25 | 2 × 2 | 782.50 | 806.25 | 760.00 | 818.75 | 17027.00 |
+| chrome | `initial-load+materialize/1000` | json-joy | 25 | 2 × 2 | 686.25 | 715.00 | 661.25 | 716.25 | 36766.00 |
+| chrome | `initial-load+materialize/1000` | yjs-v2 | 25 | 2 × 2 | 1090.00 | 1170.00 | 937.50 | 1172.50 | 30012.00 |
+| chrome | `initial-load+materialize/1000` | loro | 25 | 2 × 2 | 2065.00 | 2151.25 | 1993.75 | 2250.00 | 49733.00 |
+| chrome | `initial-load+materialize/1000` | yjs-v1 | 25 | 2 × 2 | 1277.50 | 1312.50 | 1071.25 | 1313.75 | 47879.00 |
+| chrome | `offline-merge/100-per-peer` | pulsify | 25 | 16 × 1 | 29.06 | 35.00 | 26.56 | 37.81 | 66.00 |
+| chrome | `offline-merge/100-per-peer` | json-joy | 25 | 16 × 1 | 33.44 | 39.37 | 30.62 | 41.56 | 139.00 |
+| chrome | `offline-merge/100-per-peer` | yjs-v2 | 25 | 16 × 1 | 61.25 | 71.25 | 53.44 | 75.00 | 97.00 |
+| chrome | `offline-merge/100-per-peer` | loro | 25 | 16 × 1 | 171.25 | 192.50 | 164.69 | 202.50 | 1624.00 |
+| chrome | `offline-merge/100-per-peer` | yjs-v1 | 25 | 16 × 1 | 39.38 | 52.19 | 34.06 | 55.00 | 75.00 |
+| chrome | `upstream-map-conflict/16-peers` | pulsify | 25 | 16 × 1 | 63.13 | 72.19 | 59.06 | 75.00 | 464.00 |
+| chrome | `upstream-map-conflict/16-peers` | json-joy | 25 | 16 × 1 | 44.37 | 49.06 | 40.31 | 52.81 | 1024.00 |
+| chrome | `upstream-map-conflict/16-peers` | yjs-v2 | 25 | 16 × 1 | 98.75 | 106.87 | 74.69 | 112.81 | 512.00 |
+| chrome | `upstream-map-conflict/16-peers` | loro | 25 | 16 × 1 | 356.56 | 380.94 | 345.31 | 389.06 | 1536.00 |
+| chrome | `upstream-map-conflict/16-peers` | yjs-v1 | 25 | 16 × 1 | 73.13 | 82.19 | 62.50 | 83.75 | 336.00 |
+| chrome | `upstream-map-conflict-batch/16-peers` | pulsify | 25 | 16 × 1 | 60.62 | 62.50 | 57.19 | 63.12 | 464.00 |
+| chrome | `upstream-map-conflict-batch/16-peers` | json-joy | 25 | 16 × 1 | 44.37 | 46.56 | 38.75 | 46.56 | 1024.00 |
+| chrome | `upstream-map-conflict-batch/16-peers` | yjs-v2 | 25 | 16 × 1 | 69.69 | 72.19 | 60.31 | 72.81 | 512.00 |
+| chrome | `upstream-map-conflict-batch/16-peers` | loro | 25 | 16 × 1 | 215.31 | 220.00 | 210.00 | 220.00 | 1536.00 |
+| chrome | `upstream-map-conflict-batch/16-peers` | yjs-v1 | 25 | 16 × 1 | 46.88 | 49.06 | 38.44 | 49.69 | 336.00 |
+| chrome | `aged-session/8-peers` | pulsify | 10 | 1 × 1 | 72145.00 | 77780.00 | 70220.00 | 77780.00 | 615855.00 |
+| chrome | `aged-session/8-peers` | json-joy | 10 | 1 × 1 | 175350.00 | 180515.00 | 169510.00 | 180515.00 | 1837175.00 |
+| chrome | `aged-session/8-peers` | yjs-v2 | 10 | 1 × 1 | 95615.00 | 99935.00 | 91970.00 | 99935.00 | 934403.00 |
+| chrome | `aged-session/8-peers` | loro | 10 | 1 × 1 | 344620.00 | 349080.00 | 337785.00 | 349080.00 | 958164.00 |
+| chrome | `aged-session/8-peers` | yjs-v1 | 10 | 1 × 1 | 95495.00 | 100130.00 | 91265.00 | 100130.00 | 1260102.00 |
+| chrome | `aged-encode/8-peers` | pulsify | 10 | 1 × 1 | 620.00 | 695.00 | 460.00 | 695.00 | 18591.00 |
+| chrome | `aged-encode/8-peers` | json-joy | 10 | 1 × 1 | 540.00 | 615.00 | 500.00 | 615.00 | 24551.00 |
+| chrome | `aged-encode/8-peers` | yjs-v2 | 10 | 1 × 1 | 1715.00 | 1740.00 | 1670.00 | 1740.00 | 45100.00 |
+| chrome | `aged-encode/8-peers` | loro | 10 | 1 × 1 | 4390.00 | 4530.00 | 4275.00 | 4530.00 | 120980.00 |
+| chrome | `aged-encode/8-peers` | yjs-v1 | 10 | 1 × 1 | 1480.00 | 1515.00 | 1425.00 | 1515.00 | 61348.00 |
+| chrome | `aged-encode/8-peers` | loro-shallow | 10 | 1 × 1 | 27565.00 | 31700.00 | 26560.00 | 31700.00 | 130060.00 |
+| chrome | `aged-load+materialize/8-peers` | pulsify | 10 | 1 × 1 | 755.00 | 790.00 | 555.00 | 790.00 | 18591.00 |
+| chrome | `aged-load+materialize/8-peers` | json-joy | 10 | 1 × 1 | 1265.00 | 1515.00 | 1185.00 | 1515.00 | 24551.00 |
+| chrome | `aged-load+materialize/8-peers` | yjs-v2 | 10 | 1 × 1 | 5525.00 | 5725.00 | 5345.00 | 5725.00 | 45100.00 |
+| chrome | `aged-load+materialize/8-peers` | loro | 10 | 1 × 1 | 1775.00 | 1930.00 | 1725.00 | 1930.00 | 120980.00 |
+| chrome | `aged-load+materialize/8-peers` | yjs-v1 | 10 | 1 × 1 | 5275.00 | 5600.00 | 5040.00 | 5600.00 | 61348.00 |
+| chrome | `aged-load+materialize/8-peers` | loro-shallow | 10 | 1 × 1 | 2080.00 | 2290.00 | 2020.00 | 2290.00 | 130060.00 |
+| chrome | `aged-catch-up/8-peers` | pulsify | 10 | 1 × 1 | 1040.00 | 1275.00 | 985.00 | 1275.00 | 15627.00 |
+| chrome | `aged-catch-up/8-peers` | json-joy | 10 | 1 × 1 | 5120.00 | 5395.00 | 5050.00 | 5395.00 | 36181.00 |
+| chrome | `aged-catch-up/8-peers` | yjs-v2 | 10 | 1 × 1 | 5655.00 | 6020.00 | 5345.00 | 6020.00 | 27821.00 |
+| chrome | `aged-catch-up/8-peers` | loro | 10 | 1 × 1 | 8510.00 | 9425.00 | 8265.00 | 9425.00 | 49144.00 |
+| chrome | `aged-catch-up/8-peers` | yjs-v1 | 10 | 1 × 1 | 5300.00 | 5430.00 | 4980.00 | 5430.00 | 37641.00 |
+| chrome | `aged-versioned-session/8-peers` | pulsify | 10 | 1 × 1 | 203440.00 | 207750.00 | 199895.00 | 207750.00 | 853038.00 |
+| chrome | `aged-versioned-session/8-peers` | json-joy | 10 | 1 × 1 | 244135.00 | 257205.00 | 224815.00 | 257205.00 | 1571362.00 |
+| chrome | `aged-versioned-session/8-peers` | loro | 10 | 1 × 1 | 343655.00 | 385135.00 | 337980.00 | 385135.00 | 958164.00 |
+| chrome | `aged-versioned-encode/8-peers` | pulsify | 10 | 1 × 1 | 7590.00 | 8290.00 | 6955.00 | 8290.00 | 119432.00 |
+| chrome | `aged-versioned-encode/8-peers` | json-joy | 10 | 1 × 1 | 2745.00 | 2920.00 | 2605.00 | 2920.00 | 248394.00 |
+| chrome | `aged-versioned-encode/8-peers` | loro | 10 | 1 × 1 | 4380.00 | 4455.00 | 4285.00 | 4455.00 | 120980.00 |
+| chrome | `aged-versioned-load+materialize/8-peers` | pulsify | 10 | 1 × 1 | 5985.00 | 6075.00 | 5460.00 | 6075.00 | 119432.00 |
+| chrome | `aged-versioned-load+materialize/8-peers` | json-joy | 10 | 1 × 1 | 7750.00 | 7855.00 | 7435.00 | 7855.00 | 248394.00 |
+| chrome | `aged-versioned-load+materialize/8-peers` | loro | 10 | 1 × 1 | 1775.00 | 1810.00 | 1735.00 | 1810.00 | 120980.00 |
+| chrome | `aged-versioned-catch-up/8-peers` | pulsify | 10 | 1 × 1 | 18385.00 | 20790.00 | 17980.00 | 20790.00 | 49113.00 |
+| chrome | `aged-versioned-catch-up/8-peers` | json-joy | 10 | 1 × 1 | 6030.00 | 6470.00 | 5710.00 | 6470.00 | 98062.00 |
+| chrome | `aged-versioned-catch-up/8-peers` | loro | 10 | 1 × 1 | 8585.00 | 9835.00 | 8425.00 | 9835.00 | 49144.00 |
+| chrome | `aged-versioned-checkout/8-peers` | pulsify | 10 | 1 × 1 | 16565.00 | 16905.00 | 13820.00 | 16905.00 | — |
+| chrome | `aged-versioned-checkout/8-peers` | json-joy | 10 | 1 × 1 | 4185.00 | 4235.00 | 3300.00 | 4235.00 | — |
+| chrome | `aged-versioned-checkout/8-peers` | loro | 10 | 1 × 1 | 18750.00 | 19550.00 | 18565.00 | 19550.00 | — |
+| chrome | `proxy-overhead/read-count` | native-json-joy | 25 | 1 × 100000 | 0.02 | 0.02 | 0.02 | 0.02 | — |
 | chrome | `proxy-overhead/read-count` | pulsify-direct | 25 | 1 × 100000 | 0.01 | 0.01 | 0.01 | 0.01 | — |
-| chrome | `proxy-overhead/read-count` | pulsify-proxy | 25 | 1 × 100000 | 0.05 | 0.06 | 0.05 | 0.06 | — |
-| chrome | `proxy-overhead/mutate-history-0` | native-json-joy | 25 | 40 × 200 | 0.46 | 0.50 | 0.44 | 0.50 | — |
-| chrome | `proxy-overhead/mutate-history-0` | pulsify-direct | 25 | 40 × 200 | 0.53 | 0.57 | 0.38 | 0.62 | — |
-| chrome | `proxy-overhead/mutate-history-0` | pulsify-proxy | 25 | 40 × 200 | 0.43 | 0.63 | 0.41 | 0.64 | — |
-| chrome | `proxy-overhead/mutate-history-1000` | native-json-joy | 25 | 40 × 200 | 0.47 | 0.52 | 0.34 | 0.54 | — |
-| chrome | `proxy-overhead/mutate-history-1000` | pulsify-direct | 25 | 40 × 200 | 0.33 | 0.37 | 0.30 | 0.40 | — |
-| chrome | `proxy-overhead/mutate-history-1000` | pulsify-proxy | 25 | 40 × 200 | 0.37 | 0.42 | 0.34 | 0.44 | — |
-| chrome | `proxy-overhead/mutate-history-5000` | native-json-joy | 25 | 40 × 200 | 0.45 | 0.48 | 0.44 | 0.49 | — |
-| chrome | `proxy-overhead/mutate-history-5000` | pulsify-direct | 25 | 40 × 200 | 0.32 | 0.33 | 0.29 | 0.35 | — |
-| chrome | `proxy-overhead/mutate-history-5000` | pulsify-proxy | 25 | 40 × 200 | 0.35 | 0.39 | 0.33 | 0.48 | — |
-| node | `create/10` | pulsify | 25 | 5 × 20 | 25.25 | 30.76 | 11.23 | 36.19 | — |
-| node | `create/10` | json-joy | 25 | 5 × 20 | 42.73 | 50.93 | 28.76 | 57.32 | — |
-| node | `create/10` | yjs-v2 | 25 | 5 × 20 | 50.43 | 69.46 | 33.93 | 71.54 | — |
-| node | `create/10` | loro | 25 | 5 × 20 | 65.93 | 79.79 | 62.64 | 81.58 | — |
-| node | `create+encode/10` | pulsify | 25 | 5 × 20 | 33.90 | 43.15 | 25.42 | 47.19 | 284.00 |
-| node | `create+encode/10` | json-joy | 25 | 5 × 20 | 33.43 | 43.67 | 19.48 | 61.24 | 439.00 |
-| node | `create+encode/10` | yjs-v2 | 25 | 5 × 20 | 83.46 | 102.08 | 65.09 | 118.69 | 449.00 |
-| node | `create+encode/10` | loro | 25 | 5 × 20 | 130.61 | 143.84 | 120.55 | 148.27 | 1030.00 |
-| node | `create+encode/10` | yjs-v1 | 25 | 5 × 20 | 69.45 | 87.98 | 44.21 | 88.32 | 593.00 |
-| node | `create/1000` | pulsify | 25 | 2 × 2 | 1642.01 | 1925.03 | 966.01 | 2135.29 | — |
-| node | `create/1000` | json-joy | 25 | 2 × 2 | 2133.48 | 2869.80 | 963.36 | 3081.84 | — |
-| node | `create/1000` | yjs-v2 | 25 | 2 × 2 | 1685.89 | 2044.01 | 541.75 | 2163.29 | — |
-| node | `create/1000` | loro | 25 | 2 × 2 | 5051.49 | 5565.98 | 4761.58 | 5714.21 | — |
-| node | `create+encode/1000` | pulsify | 25 | 2 × 2 | 1621.10 | 1797.48 | 1201.05 | 1948.94 | 17027.00 |
-| node | `create+encode/1000` | json-joy | 25 | 2 × 2 | 2159.21 | 2382.63 | 1410.81 | 2388.93 | 36766.00 |
-| node | `create+encode/1000` | yjs-v2 | 25 | 2 × 2 | 2897.18 | 4102.00 | 816.86 | 4162.85 | 30012.00 |
-| node | `create+encode/1000` | loro | 25 | 2 × 2 | 7423.81 | 7888.67 | 6857.45 | 7947.48 | 49733.00 |
-| node | `create+encode/1000` | yjs-v1 | 25 | 2 × 2 | 2467.56 | 3221.00 | 936.90 | 3574.09 | 47879.00 |
-| node | `export-first/1000` | pulsify | 25 | 16 × 1 | 95.17 | 132.86 | 65.57 | 138.02 | 17027.00 |
-| node | `export-first/1000` | json-joy | 25 | 16 × 1 | 300.47 | 347.83 | 257.43 | 355.00 | 36766.00 |
-| node | `export-first/1000` | yjs-v2 | 25 | 16 × 1 | 693.41 | 1014.90 | 546.59 | 1194.13 | 30012.00 |
-| node | `export-first/1000` | loro | 25 | 16 × 1 | 2541.72 | 2767.39 | 2334.96 | 2993.66 | 49733.00 |
-| node | `export-first/1000` | yjs-v1 | 25 | 16 × 1 | 714.35 | 880.25 | 579.85 | 950.39 | 47879.00 |
-| node | `export-repeat/1000` | pulsify | 25 | 40 × 1 | 11.25 | 13.31 | 5.89 | 14.70 | 17027.00 |
-| node | `export-repeat/1000` | json-joy | 25 | 40 × 1 | 299.37 | 337.49 | 262.38 | 355.04 | 36766.00 |
-| node | `export-repeat/1000` | yjs-v2 | 25 | 40 × 1 | 463.78 | 553.92 | 323.44 | 558.12 | 30012.00 |
-| node | `export-repeat/1000` | loro | 25 | 40 × 1 | 98.62 | 113.40 | 81.39 | 136.47 | 49733.00 |
-| node | `export-repeat/1000` | yjs-v1 | 25 | 40 × 1 | 548.73 | 620.20 | 347.38 | 662.06 | 47879.00 |
-| node | `read-count/10` | pulsify | 25 | 1 × 100000 | 0.07 | 0.08 | 0.06 | 0.08 | — |
+| chrome | `proxy-overhead/read-count` | pulsify-proxy | 25 | 1 × 100000 | 0.05 | 0.05 | 0.04 | 0.05 | — |
+| chrome | `proxy-overhead/mutate-history-0` | native-json-joy | 25 | 40 × 200 | 0.50 | 0.53 | 0.48 | 0.55 | — |
+| chrome | `proxy-overhead/mutate-history-0` | pulsify-direct | 25 | 40 × 200 | 0.54 | 0.56 | 0.37 | 0.57 | — |
+| chrome | `proxy-overhead/mutate-history-0` | pulsify-proxy | 25 | 40 × 200 | 0.43 | 0.59 | 0.42 | 0.59 | — |
+| chrome | `proxy-overhead/mutate-history-1000` | native-json-joy | 25 | 40 × 200 | 0.37 | 0.38 | 0.29 | 0.43 | — |
+| chrome | `proxy-overhead/mutate-history-1000` | pulsify-direct | 25 | 40 × 200 | 0.28 | 0.29 | 0.28 | 0.29 | — |
+| chrome | `proxy-overhead/mutate-history-1000` | pulsify-proxy | 25 | 40 × 200 | 0.32 | 0.33 | 0.31 | 0.33 | — |
+| chrome | `proxy-overhead/mutate-history-5000` | native-json-joy | 25 | 40 × 200 | 0.42 | 0.43 | 0.41 | 0.44 | — |
+| chrome | `proxy-overhead/mutate-history-5000` | pulsify-direct | 25 | 40 × 200 | 0.28 | 0.29 | 0.28 | 0.29 | — |
+| chrome | `proxy-overhead/mutate-history-5000` | pulsify-proxy | 25 | 40 × 200 | 0.32 | 0.33 | 0.30 | 0.33 | — |
+| node | `create/10` | pulsify | 25 | 5 × 20 | 25.55 | 27.53 | 16.52 | 32.77 | — |
+| node | `create/10` | json-joy | 25 | 5 × 20 | 42.40 | 56.84 | 29.00 | 67.49 | — |
+| node | `create/10` | yjs-v2 | 25 | 5 × 20 | 48.67 | 66.91 | 43.33 | 74.12 | — |
+| node | `create/10` | loro | 25 | 5 × 20 | 64.68 | 67.11 | 60.47 | 68.46 | — |
+| node | `create+encode/10` | pulsify | 25 | 5 × 20 | 31.50 | 41.90 | 22.61 | 47.56 | 284.00 |
+| node | `create+encode/10` | json-joy | 25 | 5 × 20 | 32.39 | 46.15 | 17.04 | 56.96 | 439.00 |
+| node | `create+encode/10` | yjs-v2 | 25 | 5 × 20 | 77.65 | 107.96 | 60.24 | 112.72 | 449.00 |
+| node | `create+encode/10` | loro | 25 | 5 × 20 | 119.60 | 123.54 | 115.74 | 124.66 | 1030.00 |
+| node | `create+encode/10` | yjs-v1 | 25 | 5 × 20 | 64.29 | 77.15 | 39.86 | 86.23 | 593.00 |
+| node | `create/1000` | pulsify | 25 | 2 × 2 | 1386.40 | 1479.70 | 854.29 | 1569.75 | — |
+| node | `create/1000` | json-joy | 25 | 2 × 2 | 1761.37 | 1889.95 | 877.23 | 1893.96 | — |
+| node | `create/1000` | yjs-v2 | 25 | 2 × 2 | 1577.22 | 1870.97 | 537.69 | 1973.87 | — |
+| node | `create/1000` | loro | 25 | 2 × 2 | 4211.40 | 4337.85 | 4143.25 | 4429.86 | — |
+| node | `create+encode/1000` | pulsify | 25 | 2 × 2 | 1474.84 | 1576.17 | 1090.31 | 1581.84 | 17027.00 |
+| node | `create+encode/1000` | json-joy | 25 | 2 × 2 | 2085.74 | 2274.06 | 1137.61 | 2299.14 | 36766.00 |
+| node | `create+encode/1000` | yjs-v2 | 25 | 2 × 2 | 2573.28 | 3818.22 | 786.71 | 4267.82 | 30012.00 |
+| node | `create+encode/1000` | loro | 25 | 2 × 2 | 6543.95 | 7130.73 | 6345.22 | 7165.63 | 49733.00 |
+| node | `create+encode/1000` | yjs-v1 | 25 | 2 × 2 | 2161.73 | 2861.93 | 894.05 | 2950.82 | 47879.00 |
+| node | `export-first/1000` | pulsify | 25 | 16 × 1 | 83.20 | 96.85 | 69.32 | 101.99 | 17027.00 |
+| node | `export-first/1000` | json-joy | 25 | 16 × 1 | 282.88 | 313.58 | 257.63 | 320.85 | 36766.00 |
+| node | `export-first/1000` | yjs-v2 | 25 | 16 × 1 | 685.39 | 818.67 | 556.85 | 870.84 | 30012.00 |
+| node | `export-first/1000` | loro | 25 | 16 × 1 | 2342.91 | 2479.90 | 2223.39 | 2508.49 | 49733.00 |
+| node | `export-first/1000` | yjs-v1 | 25 | 16 × 1 | 666.12 | 714.78 | 561.54 | 749.59 | 47879.00 |
+| node | `export-repeat/1000` | pulsify | 25 | 40 × 1 | 9.93 | 11.71 | 5.02 | 18.97 | 17027.00 |
+| node | `export-repeat/1000` | json-joy | 25 | 40 × 1 | 271.57 | 313.09 | 244.94 | 319.91 | 36766.00 |
+| node | `export-repeat/1000` | yjs-v2 | 25 | 40 × 1 | 410.77 | 471.68 | 317.83 | 484.89 | 30012.00 |
+| node | `export-repeat/1000` | loro | 25 | 40 × 1 | 96.46 | 142.62 | 82.97 | 150.51 | 49733.00 |
+| node | `export-repeat/1000` | yjs-v1 | 25 | 40 × 1 | 484.76 | 532.34 | 441.74 | 552.04 | 47879.00 |
+| node | `read-count/10` | pulsify | 25 | 1 × 100000 | 0.06 | 0.07 | 0.06 | 0.07 | — |
 | node | `read-count/10` | json-joy | 25 | 1 × 100000 | 0.02 | 0.02 | 0.02 | 0.02 | — |
-| node | `read-count/10` | yjs-v2 | 25 | 1 × 100000 | 0.02 | 0.02 | 0.02 | 0.03 | — |
-| node | `read-count/10` | loro | 25 | 1 × 100000 | 0.19 | 0.20 | 0.17 | 0.20 | — |
-| node | `mutate/history-0` | pulsify | 25 | 40 × 200 | 1.31 | 1.74 | 0.46 | 2.81 | — |
-| node | `mutate/history-0` | json-joy | 25 | 40 × 200 | 1.04 | 1.25 | 0.33 | 1.36 | — |
-| node | `mutate/history-0` | yjs-v2 | 25 | 40 × 200 | 2.42 | 2.74 | 1.99 | 3.66 | — |
-| node | `mutate/history-0` | loro | 25 | 40 × 200 | 1.68 | 1.91 | 1.54 | 2.05 | — |
-| node | `mutate/history-1000` | pulsify | 25 | 40 × 200 | 0.44 | 0.50 | 0.36 | 0.53 | — |
-| node | `mutate/history-1000` | json-joy | 25 | 40 × 200 | 0.97 | 1.25 | 0.84 | 1.43 | — |
-| node | `mutate/history-1000` | yjs-v2 | 25 | 40 × 200 | 2.15 | 2.44 | 1.97 | 2.88 | — |
-| node | `mutate/history-1000` | loro | 25 | 40 × 200 | 1.52 | 1.69 | 1.35 | 1.74 | — |
-| node | `mutate/history-5000` | pulsify | 25 | 40 × 200 | 0.39 | 0.44 | 0.35 | 0.48 | — |
-| node | `mutate/history-5000` | json-joy | 25 | 40 × 200 | 0.92 | 1.09 | 0.82 | 1.10 | — |
-| node | `mutate/history-5000` | yjs-v2 | 25 | 40 × 200 | 2.28 | 2.68 | 1.76 | 2.77 | — |
-| node | `mutate/history-5000` | loro | 25 | 40 × 200 | 1.41 | 1.57 | 1.34 | 1.58 | — |
-| node | `batch-mutate/100` | pulsify | 25 | 8 × 10 | 1.27 | 1.39 | 0.40 | 1.40 | — |
-| node | `batch-mutate/100` | json-joy | 25 | 8 × 10 | 1.00 | 1.08 | 0.87 | 1.18 | — |
-| node | `batch-mutate/100` | yjs-v2 | 25 | 8 × 10 | 0.83 | 0.98 | 0.31 | 1.14 | — |
-| node | `batch-mutate/100` | loro | 25 | 8 × 10 | 0.75 | 0.80 | 0.70 | 0.81 | — |
-| node | `list-append/10` | pulsify | 25 | 10 × 100 | 4.29 | 6.12 | 2.47 | 7.43 | — |
-| node | `list-append/10` | json-joy | 25 | 10 × 100 | 3.72 | 6.46 | 2.38 | 7.55 | — |
-| node | `list-append/10` | yjs-v2 | 25 | 10 × 100 | 4.38 | 5.68 | 2.67 | 6.30 | — |
-| node | `list-append/10` | loro | 25 | 10 × 100 | 6.50 | 9.00 | 5.70 | 10.24 | — |
-| node | `batch-append/100` | pulsify | 25 | 4 × 5 | 3.89 | 4.29 | 2.15 | 4.33 | — |
-| node | `batch-append/100` | json-joy | 25 | 4 × 5 | 3.43 | 4.31 | 1.39 | 5.10 | — |
-| node | `batch-append/100` | yjs-v2 | 25 | 4 × 5 | 2.92 | 3.90 | 1.13 | 4.57 | — |
-| node | `batch-append/100` | loro | 25 | 4 × 5 | 5.17 | 5.64 | 4.76 | 5.87 | — |
-| node | `edit+encode/10` | pulsify | 25 | 8 × 100 | 5.67 | 6.53 | 4.98 | 6.82 | 104.00 |
-| node | `edit+encode/10` | json-joy | 25 | 8 × 100 | 5.23 | 6.69 | 4.26 | 10.81 | 58.79 |
-| node | `edit+encode/10` | yjs-v2 | 25 | 8 × 100 | 13.49 | 16.84 | 9.92 | 17.92 | 33.44 |
-| node | `edit+encode/10` | loro | 25 | 8 × 100 | 10.88 | 12.03 | 10.40 | 12.13 | 86.57 |
-| node | `edit+encode/10` | yjs-v1 | 25 | 8 × 100 | 7.50 | 8.62 | 5.27 | 11.46 | 23.54 |
-| node | `delta-roundtrip/10` | pulsify | 25 | 8 × 50 | 11.93 | 16.07 | 9.56 | 17.33 | 104.00 |
-| node | `delta-roundtrip/10` | json-joy | 25 | 8 × 50 | 9.18 | 12.19 | 7.10 | 15.95 | 63.88 |
-| node | `delta-roundtrip/10` | yjs-v2 | 25 | 8 × 50 | 22.00 | 36.42 | 18.88 | 44.85 | 32.94 |
-| node | `delta-roundtrip/10` | loro | 25 | 8 × 50 | 21.99 | 25.07 | 20.16 | 25.26 | 86.00 |
-| node | `delta-roundtrip/10` | yjs-v1 | 25 | 8 × 50 | 13.17 | 17.44 | 8.27 | 26.65 | 22.96 |
-| node | `delta-roundtrip/1000` | pulsify | 25 | 16 × 5 | 19.97 | 25.26 | 14.54 | 58.27 | 104.00 |
-| node | `delta-roundtrip/1000` | json-joy | 25 | 16 × 5 | 153.44 | 182.69 | 129.17 | 237.14 | 70.60 |
-| node | `delta-roundtrip/1000` | yjs-v2 | 25 | 16 × 5 | 52.85 | 61.24 | 48.61 | 181.73 | 34.20 |
-| node | `delta-roundtrip/1000` | loro | 25 | 16 × 5 | 43.90 | 51.26 | 39.19 | 57.61 | 88.00 |
-| node | `delta-roundtrip/1000` | yjs-v1 | 25 | 16 × 5 | 43.74 | 47.26 | 39.28 | 47.35 | 25.20 |
-| node | `initial-load+materialize/10` | pulsify | 25 | 8 × 10 | 33.56 | 39.23 | 18.35 | 43.49 | 284.00 |
-| node | `initial-load+materialize/10` | json-joy | 25 | 8 × 10 | 18.22 | 21.24 | 12.31 | 30.47 | 439.00 |
-| node | `initial-load+materialize/10` | yjs-v2 | 25 | 8 × 10 | 75.23 | 92.01 | 48.20 | 94.47 | 449.00 |
-| node | `initial-load+materialize/10` | loro | 25 | 8 × 10 | 61.23 | 67.53 | 57.15 | 69.14 | 1030.00 |
-| node | `initial-load+materialize/10` | yjs-v1 | 25 | 8 × 10 | 73.64 | 107.20 | 40.86 | 136.89 | 593.00 |
-| node | `initial-load/1000` | pulsify | 25 | 2 × 2 | 1624.26 | 1815.41 | 1380.20 | 1915.32 | 17027.00 |
-| node | `initial-load/1000` | json-joy | 25 | 2 × 2 | 584.41 | 709.64 | 364.20 | 787.06 | 36766.00 |
-| node | `initial-load/1000` | yjs-v2 | 25 | 2 × 2 | 2189.34 | 3182.59 | 1568.28 | 3357.80 | 30012.00 |
-| node | `initial-load/1000` | loro | 25 | 2 × 2 | 346.97 | 410.93 | 270.31 | 421.18 | 49733.00 |
-| node | `initial-load/1000` | yjs-v1 | 25 | 2 × 2 | 2421.11 | 3056.81 | 870.79 | 3230.33 | 47879.00 |
-| node | `initial-load+materialize/1000` | pulsify | 25 | 2 × 2 | 1623.70 | 1824.64 | 1392.72 | 1842.82 | 17027.00 |
-| node | `initial-load+materialize/1000` | json-joy | 25 | 2 × 2 | 1038.24 | 1256.34 | 949.40 | 1292.30 | 36766.00 |
-| node | `initial-load+materialize/1000` | yjs-v2 | 25 | 2 × 2 | 2396.17 | 3878.95 | 1558.56 | 3879.73 | 30012.00 |
-| node | `initial-load+materialize/1000` | loro | 25 | 2 × 2 | 2884.74 | 3190.98 | 2582.21 | 3299.72 | 49733.00 |
-| node | `initial-load+materialize/1000` | yjs-v1 | 25 | 2 × 2 | 2547.78 | 3120.71 | 1046.80 | 3170.25 | 47879.00 |
-| node | `offline-merge/100-per-peer` | pulsify | 25 | 16 × 1 | 46.45 | 93.99 | 37.14 | 118.13 | 505.00 |
-| node | `offline-merge/100-per-peer` | json-joy | 25 | 16 × 1 | 44.22 | 54.28 | 34.56 | 55.28 | 139.00 |
-| node | `offline-merge/100-per-peer` | yjs-v2 | 25 | 16 × 1 | 68.31 | 153.44 | 57.34 | 175.57 | 97.00 |
-| node | `offline-merge/100-per-peer` | loro | 25 | 16 × 1 | 241.27 | 273.49 | 214.03 | 279.47 | 1624.00 |
-| node | `offline-merge/100-per-peer` | yjs-v1 | 25 | 16 × 1 | 45.50 | 53.52 | 32.70 | 97.28 | 75.00 |
-| node | `upstream-map-conflict/16-peers` | pulsify | 25 | 16 × 1 | 86.05 | 94.62 | 64.92 | 95.06 | 1728.00 |
-| node | `upstream-map-conflict/16-peers` | json-joy | 25 | 16 × 1 | 58.53 | 82.56 | 41.76 | 84.85 | 1024.00 |
-| node | `upstream-map-conflict/16-peers` | yjs-v2 | 25 | 16 × 1 | 85.53 | 121.34 | 68.42 | 122.21 | 512.00 |
-| node | `upstream-map-conflict/16-peers` | loro | 25 | 16 × 1 | 464.48 | 510.17 | 428.43 | 517.58 | 1536.00 |
-| node | `upstream-map-conflict/16-peers` | yjs-v1 | 25 | 16 × 1 | 80.54 | 100.89 | 64.04 | 110.25 | 336.00 |
-| node | `upstream-map-conflict-batch/16-peers` | pulsify | 25 | 16 × 1 | 82.94 | 91.90 | 55.49 | 94.51 | 1728.00 |
-| node | `upstream-map-conflict-batch/16-peers` | json-joy | 25 | 16 × 1 | 59.26 | 68.77 | 42.65 | 72.25 | 1024.00 |
-| node | `upstream-map-conflict-batch/16-peers` | yjs-v2 | 25 | 16 × 1 | 52.33 | 94.57 | 39.04 | 124.97 | 512.00 |
-| node | `upstream-map-conflict-batch/16-peers` | loro | 25 | 16 × 1 | 283.95 | 315.85 | 249.62 | 347.05 | 1536.00 |
-| node | `upstream-map-conflict-batch/16-peers` | yjs-v1 | 25 | 16 × 1 | 45.51 | 64.19 | 33.40 | 100.54 | 336.00 |
-| node | `aged-session/8-peers` | pulsify | 10 | 1 × 1 | 207322.79 | 283139.87 | 190445.08 | 283139.87 | 4415728.00 |
-| node | `aged-session/8-peers` | json-joy | 10 | 1 × 1 | 249339.58 | 382566.63 | 212485.08 | 382566.63 | 1837175.00 |
-| node | `aged-session/8-peers` | yjs-v2 | 10 | 1 × 1 | 161282.38 | 171183.87 | 137760.17 | 171183.87 | 934403.00 |
-| node | `aged-session/8-peers` | loro | 10 | 1 × 1 | 495820.25 | 528281.33 | 459372.08 | 528281.33 | 958164.00 |
-| node | `aged-session/8-peers` | yjs-v1 | 10 | 1 × 1 | 156493.63 | 170910.21 | 136781.13 | 170910.21 | 1260102.00 |
-| node | `aged-encode/8-peers` | pulsify | 10 | 1 × 1 | 3233.83 | 3815.17 | 2381.33 | 3815.17 | 383432.00 |
-| node | `aged-encode/8-peers` | json-joy | 10 | 1 × 1 | 860.63 | 1104.67 | 584.50 | 1104.67 | 24551.00 |
-| node | `aged-encode/8-peers` | yjs-v2 | 10 | 1 × 1 | 4550.96 | 5444.29 | 2337.04 | 5444.29 | 45100.00 |
-| node | `aged-encode/8-peers` | loro | 10 | 1 × 1 | 5985.33 | 6216.92 | 5423.08 | 6216.92 | 120980.00 |
-| node | `aged-encode/8-peers` | yjs-v1 | 10 | 1 × 1 | 3680.17 | 5084.88 | 944.00 | 5084.88 | 61348.00 |
-| node | `aged-encode/8-peers` | loro-shallow | 10 | 1 × 1 | 36521.67 | 38422.63 | 34752.71 | 38422.63 | 130060.00 |
-| node | `aged-load+materialize/8-peers` | pulsify | 10 | 1 × 1 | 27017.83 | 34362.21 | 24290.17 | 34362.21 | 383432.00 |
-| node | `aged-load+materialize/8-peers` | json-joy | 10 | 1 × 1 | 1745.42 | 1873.46 | 1704.67 | 1873.46 | 24551.00 |
-| node | `aged-load+materialize/8-peers` | yjs-v2 | 10 | 1 × 1 | 10672.12 | 14631.63 | 7977.38 | 14631.63 | 45100.00 |
-| node | `aged-load+materialize/8-peers` | loro | 10 | 1 × 1 | 2368.96 | 2630.63 | 2192.25 | 2630.63 | 120980.00 |
-| node | `aged-load+materialize/8-peers` | yjs-v1 | 10 | 1 × 1 | 9891.17 | 16640.33 | 6785.17 | 16640.33 | 61348.00 |
-| node | `aged-load+materialize/8-peers` | loro-shallow | 10 | 1 × 1 | 2742.38 | 3105.29 | 2613.00 | 3105.29 | 130060.00 |
-| node | `aged-catch-up/8-peers` | pulsify | 10 | 1 × 1 | 13325.67 | 15940.58 | 11876.58 | 15940.58 | 198759.00 |
-| node | `aged-catch-up/8-peers` | json-joy | 10 | 1 × 1 | 7366.96 | 8003.33 | 6437.17 | 8003.33 | 36181.00 |
-| node | `aged-catch-up/8-peers` | yjs-v2 | 10 | 1 × 1 | 10589.62 | 13131.79 | 9454.00 | 13131.79 | 27821.00 |
-| node | `aged-catch-up/8-peers` | loro | 10 | 1 × 1 | 10791.83 | 12090.25 | 10510.46 | 12090.25 | 49144.00 |
-| node | `aged-catch-up/8-peers` | yjs-v1 | 10 | 1 × 1 | 9008.75 | 13504.63 | 7593.71 | 13504.63 | 37641.00 |
+| node | `read-count/10` | yjs-v2 | 25 | 1 × 100000 | 0.02 | 0.02 | 0.02 | 0.02 | — |
+| node | `read-count/10` | loro | 25 | 1 × 100000 | 0.17 | 0.18 | 0.16 | 0.18 | — |
+| node | `mutate/history-0` | pulsify | 25 | 40 × 200 | 1.14 | 1.32 | 0.33 | 1.40 | — |
+| node | `mutate/history-0` | json-joy | 25 | 40 × 200 | 0.89 | 1.00 | 0.34 | 1.02 | — |
+| node | `mutate/history-0` | yjs-v2 | 25 | 40 × 200 | 2.09 | 2.44 | 1.80 | 2.72 | — |
+| node | `mutate/history-0` | loro | 25 | 40 × 200 | 1.45 | 1.63 | 1.39 | 1.71 | — |
+| node | `mutate/history-1000` | pulsify | 25 | 40 × 200 | 0.37 | 0.41 | 0.34 | 0.41 | — |
+| node | `mutate/history-1000` | json-joy | 25 | 40 × 200 | 0.90 | 1.02 | 0.36 | 1.33 | — |
+| node | `mutate/history-1000` | yjs-v2 | 25 | 40 × 200 | 2.13 | 2.70 | 1.87 | 3.20 | — |
+| node | `mutate/history-1000` | loro | 25 | 40 × 200 | 1.38 | 1.51 | 1.33 | 1.52 | — |
+| node | `mutate/history-5000` | pulsify | 25 | 40 × 200 | 0.36 | 0.38 | 0.32 | 0.45 | — |
+| node | `mutate/history-5000` | json-joy | 25 | 40 × 200 | 0.86 | 0.97 | 0.81 | 0.99 | — |
+| node | `mutate/history-5000` | yjs-v2 | 25 | 40 × 200 | 2.00 | 2.35 | 1.70 | 2.67 | — |
+| node | `mutate/history-5000` | loro | 25 | 40 × 200 | 1.38 | 1.42 | 1.33 | 1.50 | — |
+| node | `batch-mutate/100` | pulsify | 25 | 8 × 10 | 1.16 | 1.30 | 0.32 | 1.42 | — |
+| node | `batch-mutate/100` | json-joy | 25 | 8 × 10 | 0.92 | 1.07 | 0.76 | 1.17 | — |
+| node | `batch-mutate/100` | yjs-v2 | 25 | 8 × 10 | 0.79 | 1.07 | 0.30 | 1.17 | — |
+| node | `batch-mutate/100` | loro | 25 | 8 × 10 | 0.68 | 0.83 | 0.65 | 0.89 | — |
+| node | `list-append/10` | pulsify | 25 | 10 × 100 | 4.13 | 4.77 | 2.52 | 5.07 | — |
+| node | `list-append/10` | json-joy | 25 | 10 × 100 | 3.34 | 3.96 | 1.93 | 5.99 | — |
+| node | `list-append/10` | yjs-v2 | 25 | 10 × 100 | 4.37 | 5.65 | 2.49 | 10.15 | — |
+| node | `list-append/10` | loro | 25 | 10 × 100 | 5.96 | 6.36 | 5.62 | 6.88 | — |
+| node | `batch-append/100` | pulsify | 25 | 4 × 5 | 3.61 | 3.81 | 2.05 | 3.88 | — |
+| node | `batch-append/100` | json-joy | 25 | 4 × 5 | 2.96 | 4.19 | 1.97 | 4.93 | — |
+| node | `batch-append/100` | yjs-v2 | 25 | 4 × 5 | 2.46 | 3.32 | 1.06 | 3.65 | — |
+| node | `batch-append/100` | loro | 25 | 4 × 5 | 4.52 | 5.27 | 4.30 | 5.42 | — |
+| node | `edit+encode/10` | pulsify | 25 | 8 × 100 | 3.82 | 4.35 | 3.54 | 4.47 | 24.00 |
+| node | `edit+encode/10` | json-joy | 25 | 8 × 100 | 4.78 | 7.07 | 3.57 | 7.16 | 58.79 |
+| node | `edit+encode/10` | yjs-v2 | 25 | 8 × 100 | 12.26 | 14.70 | 9.20 | 16.58 | 33.44 |
+| node | `edit+encode/10` | loro | 25 | 8 × 100 | 10.06 | 11.46 | 9.48 | 14.40 | 86.57 |
+| node | `edit+encode/10` | yjs-v1 | 25 | 8 × 100 | 6.82 | 10.56 | 4.77 | 12.22 | 23.54 |
+| node | `delta-roundtrip/10` | pulsify | 25 | 8 × 50 | 10.34 | 16.86 | 8.12 | 17.84 | 24.00 |
+| node | `delta-roundtrip/10` | json-joy | 25 | 8 × 50 | 8.93 | 13.81 | 6.86 | 15.15 | 63.88 |
+| node | `delta-roundtrip/10` | yjs-v2 | 25 | 8 × 50 | 21.53 | 29.87 | 14.78 | 31.53 | 32.94 |
+| node | `delta-roundtrip/10` | loro | 25 | 8 × 50 | 21.53 | 22.44 | 19.67 | 22.45 | 86.00 |
+| node | `delta-roundtrip/10` | yjs-v1 | 25 | 8 × 50 | 12.43 | 14.84 | 8.47 | 15.04 | 22.96 |
+| node | `delta-roundtrip/1000` | pulsify | 25 | 16 × 5 | 16.96 | 20.33 | 14.36 | 20.58 | 24.00 |
+| node | `delta-roundtrip/1000` | json-joy | 25 | 16 × 5 | 139.96 | 149.72 | 123.82 | 149.87 | 70.60 |
+| node | `delta-roundtrip/1000` | yjs-v2 | 25 | 16 × 5 | 52.68 | 61.84 | 48.62 | 62.31 | 34.20 |
+| node | `delta-roundtrip/1000` | loro | 25 | 16 × 5 | 40.16 | 43.90 | 37.50 | 47.08 | 88.00 |
+| node | `delta-roundtrip/1000` | yjs-v1 | 25 | 16 × 5 | 44.29 | 55.18 | 39.97 | 55.84 | 25.20 |
+| node | `initial-load+materialize/10` | pulsify | 25 | 8 × 10 | 34.41 | 36.88 | 21.58 | 50.89 | 284.00 |
+| node | `initial-load+materialize/10` | json-joy | 25 | 8 × 10 | 17.18 | 19.05 | 12.65 | 19.14 | 439.00 |
+| node | `initial-load+materialize/10` | yjs-v2 | 25 | 8 × 10 | 68.92 | 88.28 | 42.23 | 128.29 | 449.00 |
+| node | `initial-load+materialize/10` | loro | 25 | 8 × 10 | 56.70 | 60.34 | 54.91 | 61.16 | 1030.00 |
+| node | `initial-load+materialize/10` | yjs-v1 | 25 | 8 × 10 | 69.36 | 90.86 | 42.61 | 94.05 | 593.00 |
+| node | `initial-load/1000` | pulsify | 25 | 2 × 2 | 1341.60 | 1455.52 | 1264.62 | 1656.98 | 17027.00 |
+| node | `initial-load/1000` | json-joy | 25 | 2 × 2 | 528.19 | 603.78 | 311.62 | 608.53 | 36766.00 |
+| node | `initial-load/1000` | yjs-v2 | 25 | 2 × 2 | 2126.39 | 2692.40 | 1338.53 | 2695.33 | 30012.00 |
+| node | `initial-load/1000` | loro | 25 | 2 × 2 | 313.54 | 352.30 | 255.82 | 371.87 | 49733.00 |
+| node | `initial-load/1000` | yjs-v1 | 25 | 2 × 2 | 2199.66 | 3225.78 | 836.47 | 3231.78 | 47879.00 |
+| node | `initial-load+materialize/1000` | pulsify | 25 | 2 × 2 | 1393.68 | 1576.32 | 1304.43 | 1823.40 | 17027.00 |
+| node | `initial-load+materialize/1000` | json-joy | 25 | 2 × 2 | 1042.73 | 1287.19 | 902.45 | 1625.90 | 36766.00 |
+| node | `initial-load+materialize/1000` | yjs-v2 | 25 | 2 × 2 | 2276.94 | 3091.60 | 1431.37 | 3226.11 | 30012.00 |
+| node | `initial-load+materialize/1000` | loro | 25 | 2 × 2 | 2708.27 | 2909.01 | 2441.83 | 3033.52 | 49733.00 |
+| node | `initial-load+materialize/1000` | yjs-v1 | 25 | 2 × 2 | 2650.33 | 3115.31 | 1024.15 | 3488.29 | 47879.00 |
+| node | `offline-merge/100-per-peer` | pulsify | 25 | 16 × 1 | 38.40 | 71.11 | 30.15 | 79.17 | 66.00 |
+| node | `offline-merge/100-per-peer` | json-joy | 25 | 16 × 1 | 43.34 | 50.44 | 38.07 | 85.06 | 139.00 |
+| node | `offline-merge/100-per-peer` | yjs-v2 | 25 | 16 × 1 | 70.14 | 94.51 | 54.43 | 135.79 | 97.00 |
+| node | `offline-merge/100-per-peer` | loro | 25 | 16 × 1 | 228.49 | 252.44 | 208.30 | 268.02 | 1624.00 |
+| node | `offline-merge/100-per-peer` | yjs-v1 | 25 | 16 × 1 | 41.95 | 48.71 | 31.31 | 51.76 | 75.00 |
+| node | `upstream-map-conflict/16-peers` | pulsify | 25 | 16 × 1 | 95.54 | 110.73 | 66.91 | 110.74 | 464.00 |
+| node | `upstream-map-conflict/16-peers` | json-joy | 25 | 16 × 1 | 57.27 | 63.75 | 41.30 | 65.22 | 1024.00 |
+| node | `upstream-map-conflict/16-peers` | yjs-v2 | 25 | 16 × 1 | 84.50 | 127.94 | 67.93 | 138.24 | 512.00 |
+| node | `upstream-map-conflict/16-peers` | loro | 25 | 16 × 1 | 435.40 | 455.66 | 419.14 | 476.74 | 1536.00 |
+| node | `upstream-map-conflict/16-peers` | yjs-v1 | 25 | 16 × 1 | 79.89 | 100.84 | 58.33 | 197.08 | 336.00 |
+| node | `upstream-map-conflict-batch/16-peers` | pulsify | 25 | 16 × 1 | 97.90 | 165.21 | 80.52 | 305.31 | 464.00 |
+| node | `upstream-map-conflict-batch/16-peers` | json-joy | 25 | 16 × 1 | 57.92 | 100.63 | 39.57 | 122.63 | 1024.00 |
+| node | `upstream-map-conflict-batch/16-peers` | yjs-v2 | 25 | 16 × 1 | 53.62 | 68.85 | 36.88 | 123.71 | 512.00 |
+| node | `upstream-map-conflict-batch/16-peers` | loro | 25 | 16 × 1 | 276.60 | 329.84 | 250.97 | 342.55 | 1536.00 |
+| node | `upstream-map-conflict-batch/16-peers` | yjs-v1 | 25 | 16 × 1 | 46.35 | 62.45 | 32.79 | 65.38 | 336.00 |
+| node | `aged-session/8-peers` | pulsify | 10 | 1 × 1 | 103611.46 | 106906.63 | 95237.25 | 106906.63 | 615855.00 |
+| node | `aged-session/8-peers` | json-joy | 10 | 1 × 1 | 234295.58 | 253252.12 | 212609.00 | 253252.12 | 1837175.00 |
+| node | `aged-session/8-peers` | yjs-v2 | 10 | 1 × 1 | 145330.25 | 160459.79 | 137815.46 | 160459.79 | 934403.00 |
+| node | `aged-session/8-peers` | loro | 10 | 1 × 1 | 462785.37 | 541587.21 | 453108.71 | 541587.21 | 958164.00 |
+| node | `aged-session/8-peers` | yjs-v1 | 10 | 1 × 1 | 146969.67 | 157894.33 | 132352.58 | 157894.33 | 1260102.00 |
+| node | `aged-encode/8-peers` | pulsify | 10 | 1 × 1 | 596.58 | 1335.92 | 510.92 | 1335.92 | 18591.00 |
+| node | `aged-encode/8-peers` | json-joy | 10 | 1 × 1 | 830.04 | 1119.46 | 551.79 | 1119.46 | 24551.00 |
+| node | `aged-encode/8-peers` | yjs-v2 | 10 | 1 × 1 | 4391.00 | 6211.08 | 2728.13 | 6211.08 | 45100.00 |
+| node | `aged-encode/8-peers` | loro | 10 | 1 × 1 | 5718.37 | 5913.04 | 5379.29 | 5913.04 | 120980.00 |
+| node | `aged-encode/8-peers` | yjs-v1 | 10 | 1 × 1 | 4871.67 | 5440.17 | 3321.92 | 5440.17 | 61348.00 |
+| node | `aged-encode/8-peers` | loro-shallow | 10 | 1 × 1 | 34543.25 | 35950.79 | 33965.12 | 35950.79 | 130060.00 |
+| node | `aged-load+materialize/8-peers` | pulsify | 10 | 1 × 1 | 1046.46 | 1723.92 | 766.88 | 1723.92 | 18591.00 |
+| node | `aged-load+materialize/8-peers` | json-joy | 10 | 1 × 1 | 1834.67 | 1960.08 | 1537.83 | 1960.08 | 24551.00 |
+| node | `aged-load+materialize/8-peers` | yjs-v2 | 10 | 1 × 1 | 10088.87 | 11243.87 | 8344.04 | 11243.87 | 45100.00 |
+| node | `aged-load+materialize/8-peers` | loro | 10 | 1 × 1 | 2396.62 | 2977.25 | 2311.54 | 2977.25 | 120980.00 |
+| node | `aged-load+materialize/8-peers` | yjs-v1 | 10 | 1 × 1 | 10476.79 | 13091.58 | 8113.25 | 13091.58 | 61348.00 |
+| node | `aged-load+materialize/8-peers` | loro-shallow | 10 | 1 × 1 | 2749.33 | 2833.62 | 2535.33 | 2833.62 | 130060.00 |
+| node | `aged-catch-up/8-peers` | pulsify | 10 | 1 × 1 | 1236.83 | 2049.17 | 1070.96 | 2049.17 | 15627.00 |
+| node | `aged-catch-up/8-peers` | json-joy | 10 | 1 × 1 | 7317.25 | 7768.54 | 6651.79 | 7768.54 | 36181.00 |
+| node | `aged-catch-up/8-peers` | yjs-v2 | 10 | 1 × 1 | 9942.62 | 13818.71 | 9107.54 | 13818.71 | 27821.00 |
+| node | `aged-catch-up/8-peers` | loro | 10 | 1 × 1 | 10675.75 | 11123.71 | 10367.54 | 11123.71 | 49144.00 |
+| node | `aged-catch-up/8-peers` | yjs-v1 | 10 | 1 × 1 | 8567.33 | 13675.88 | 7483.17 | 13675.88 | 37641.00 |
+| node | `aged-versioned-session/8-peers` | pulsify | 10 | 1 × 1 | 266741.58 | 287553.46 | 257937.75 | 287553.46 | 853038.00 |
+| node | `aged-versioned-session/8-peers` | json-joy | 10 | 1 × 1 | 314445.71 | 343577.25 | 302124.79 | 343577.25 | 1571362.00 |
+| node | `aged-versioned-session/8-peers` | loro | 10 | 1 × 1 | 462754.38 | 471980.67 | 446061.83 | 471980.67 | 958164.00 |
+| node | `aged-versioned-encode/8-peers` | pulsify | 10 | 1 × 1 | 15965.25 | 21974.12 | 12619.42 | 21974.12 | 119432.00 |
+| node | `aged-versioned-encode/8-peers` | json-joy | 10 | 1 × 1 | 4198.21 | 6638.29 | 3791.29 | 6638.29 | 248394.00 |
+| node | `aged-versioned-encode/8-peers` | loro | 10 | 1 × 1 | 5826.71 | 7197.79 | 5255.21 | 7197.79 | 120980.00 |
+| node | `aged-versioned-load+materialize/8-peers` | pulsify | 10 | 1 × 1 | 13558.75 | 16515.88 | 12398.13 | 16515.88 | 119432.00 |
+| node | `aged-versioned-load+materialize/8-peers` | json-joy | 10 | 1 × 1 | 14448.46 | 17733.33 | 9756.54 | 17733.33 | 248394.00 |
+| node | `aged-versioned-load+materialize/8-peers` | loro | 10 | 1 × 1 | 2402.04 | 2573.96 | 2144.00 | 2573.96 | 120980.00 |
+| node | `aged-versioned-catch-up/8-peers` | pulsify | 10 | 1 × 1 | 39734.58 | 55503.08 | 34192.54 | 55503.08 | 49113.00 |
+| node | `aged-versioned-catch-up/8-peers` | json-joy | 10 | 1 × 1 | 9188.17 | 11258.25 | 7604.21 | 11258.25 | 98062.00 |
+| node | `aged-versioned-catch-up/8-peers` | loro | 10 | 1 × 1 | 11862.08 | 12282.33 | 11292.25 | 12282.33 | 49144.00 |
+| node | `aged-versioned-checkout/8-peers` | pulsify | 10 | 1 × 1 | 31045.67 | 34008.54 | 24389.63 | 34008.54 | — |
+| node | `aged-versioned-checkout/8-peers` | json-joy | 10 | 1 × 1 | 4982.33 | 5369.79 | 4343.04 | 5369.79 | — |
+| node | `aged-versioned-checkout/8-peers` | loro | 10 | 1 × 1 | 23785.29 | 26867.42 | 23297.71 | 26867.42 | — |
 | node | `proxy-overhead/read-count` | native-json-joy | 25 | 1 × 100000 | 0.02 | 0.03 | 0.02 | 0.03 | — |
 | node | `proxy-overhead/read-count` | pulsify-direct | 25 | 1 × 100000 | 0.01 | 0.02 | 0.01 | 0.02 | — |
-| node | `proxy-overhead/read-count` | pulsify-proxy | 25 | 1 × 100000 | 0.08 | 0.08 | 0.07 | 0.09 | — |
-| node | `proxy-overhead/mutate-history-0` | native-json-joy | 25 | 40 × 200 | 1.11 | 1.30 | 0.87 | 1.32 | — |
-| node | `proxy-overhead/mutate-history-0` | pulsify-direct | 25 | 40 × 200 | 1.17 | 1.68 | 0.39 | 3.62 | — |
-| node | `proxy-overhead/mutate-history-0` | pulsify-proxy | 25 | 40 × 200 | 1.01 | 1.55 | 0.40 | 1.87 | — |
-| node | `proxy-overhead/mutate-history-1000` | native-json-joy | 25 | 40 × 200 | 0.96 | 1.08 | 0.87 | 1.09 | — |
-| node | `proxy-overhead/mutate-history-1000` | pulsify-direct | 25 | 40 × 200 | 0.39 | 0.43 | 0.35 | 0.44 | — |
-| node | `proxy-overhead/mutate-history-1000` | pulsify-proxy | 25 | 40 × 200 | 0.44 | 0.47 | 0.39 | 0.47 | — |
-| node | `proxy-overhead/mutate-history-5000` | native-json-joy | 25 | 40 × 200 | 0.93 | 1.13 | 0.83 | 1.13 | — |
-| node | `proxy-overhead/mutate-history-5000` | pulsify-direct | 25 | 40 × 200 | 0.39 | 0.45 | 0.34 | 0.49 | — |
-| node | `proxy-overhead/mutate-history-5000` | pulsify-proxy | 25 | 40 × 200 | 0.43 | 0.50 | 0.38 | 0.52 | — |
-| bun | `create/10` | pulsify | 25 | 5 × 20 | 5.21 | 7.97 | 4.55 | 8.23 | — |
-| bun | `create/10` | json-joy | 25 | 5 × 20 | 5.88 | 7.12 | 5.43 | 7.71 | — |
-| bun | `create/10` | yjs-v2 | 25 | 5 × 20 | 7.86 | 9.99 | 7.14 | 11.43 | — |
-| bun | `create/10` | loro | 25 | 5 × 20 | 40.74 | 48.44 | 38.55 | 50.54 | — |
-| bun | `create+encode/10` | pulsify | 25 | 5 × 20 | 7.56 | 10.34 | 6.20 | 10.38 | 284.00 |
-| bun | `create+encode/10` | json-joy | 25 | 5 × 20 | 8.63 | 10.36 | 7.93 | 12.87 | 439.00 |
-| bun | `create+encode/10` | yjs-v2 | 25 | 5 × 20 | 14.83 | 16.62 | 13.52 | 17.08 | 449.00 |
-| bun | `create+encode/10` | loro | 25 | 5 × 20 | 81.47 | 93.21 | 76.83 | 93.55 | 1030.00 |
-| bun | `create+encode/10` | yjs-v1 | 25 | 5 × 20 | 11.63 | 12.63 | 10.69 | 12.89 | 593.00 |
-| bun | `create/1000` | pulsify | 25 | 2 × 2 | 264.21 | 292.98 | 250.34 | 293.28 | — |
-| bun | `create/1000` | json-joy | 25 | 2 × 2 | 457.14 | 501.78 | 436.25 | 513.21 | — |
-| bun | `create/1000` | yjs-v2 | 25 | 2 × 2 | 313.11 | 339.00 | 296.56 | 351.06 | — |
-| bun | `create/1000` | loro | 25 | 2 × 2 | 3179.97 | 3555.76 | 3029.21 | 4197.83 | — |
-| bun | `create+encode/1000` | pulsify | 25 | 2 × 2 | 318.10 | 341.94 | 287.92 | 344.36 | 17027.00 |
-| bun | `create+encode/1000` | json-joy | 25 | 2 × 2 | 714.44 | 759.62 | 672.73 | 765.00 | 36766.00 |
-| bun | `create+encode/1000` | yjs-v2 | 25 | 2 × 2 | 473.49 | 553.34 | 432.46 | 563.06 | 30012.00 |
-| bun | `create+encode/1000` | loro | 25 | 2 × 2 | 5283.65 | 5603.39 | 4700.85 | 5626.46 | 49733.00 |
-| bun | `create+encode/1000` | yjs-v1 | 25 | 2 × 2 | 503.53 | 540.86 | 482.54 | 581.11 | 47879.00 |
-| bun | `export-first/1000` | pulsify | 25 | 16 × 1 | 38.76 | 59.19 | 32.43 | 117.46 | 17027.00 |
-| bun | `export-first/1000` | json-joy | 25 | 16 × 1 | 276.16 | 316.79 | 257.69 | 381.16 | 36766.00 |
-| bun | `export-first/1000` | yjs-v2 | 25 | 16 × 1 | 168.46 | 206.64 | 150.70 | 319.23 | 30012.00 |
-| bun | `export-first/1000` | loro | 25 | 16 × 1 | 1752.27 | 1951.91 | 1588.45 | 2036.47 | 49733.00 |
-| bun | `export-first/1000` | yjs-v1 | 25 | 16 × 1 | 194.33 | 243.41 | 178.62 | 338.23 | 47879.00 |
-| bun | `export-repeat/1000` | pulsify | 25 | 40 × 1 | 3.76 | 4.35 | 3.43 | 4.40 | 17027.00 |
-| bun | `export-repeat/1000` | json-joy | 25 | 40 × 1 | 247.69 | 265.29 | 235.56 | 282.86 | 36766.00 |
-| bun | `export-repeat/1000` | yjs-v2 | 25 | 40 × 1 | 146.41 | 176.76 | 140.05 | 187.38 | 30012.00 |
-| bun | `export-repeat/1000` | loro | 25 | 40 × 1 | 39.21 | 45.64 | 37.67 | 46.56 | 49733.00 |
-| bun | `export-repeat/1000` | yjs-v1 | 25 | 40 × 1 | 180.18 | 208.28 | 169.90 | 227.89 | 47879.00 |
+| node | `proxy-overhead/read-count` | pulsify-proxy | 25 | 1 × 100000 | 0.07 | 0.08 | 0.07 | 0.08 | — |
+| node | `proxy-overhead/mutate-history-0` | native-json-joy | 25 | 40 × 200 | 1.17 | 1.56 | 0.80 | 1.57 | — |
+| node | `proxy-overhead/mutate-history-0` | pulsify-direct | 25 | 40 × 200 | 1.28 | 1.62 | 0.40 | 1.91 | — |
+| node | `proxy-overhead/mutate-history-0` | pulsify-proxy | 25 | 40 × 200 | 1.26 | 1.51 | 0.43 | 1.59 | — |
+| node | `proxy-overhead/mutate-history-1000` | native-json-joy | 25 | 40 × 200 | 0.73 | 0.81 | 0.33 | 0.82 | — |
+| node | `proxy-overhead/mutate-history-1000` | pulsify-direct | 25 | 40 × 200 | 0.41 | 0.45 | 0.38 | 0.45 | — |
+| node | `proxy-overhead/mutate-history-1000` | pulsify-proxy | 25 | 40 × 200 | 0.43 | 0.48 | 0.39 | 0.49 | — |
+| node | `proxy-overhead/mutate-history-5000` | native-json-joy | 25 | 40 × 200 | 0.82 | 0.90 | 0.69 | 0.99 | — |
+| node | `proxy-overhead/mutate-history-5000` | pulsify-direct | 25 | 40 × 200 | 0.41 | 0.46 | 0.38 | 0.48 | — |
+| node | `proxy-overhead/mutate-history-5000` | pulsify-proxy | 25 | 40 × 200 | 0.46 | 0.51 | 0.39 | 0.53 | — |
+| bun | `create/10` | pulsify | 25 | 5 × 20 | 5.19 | 9.43 | 4.58 | 14.10 | — |
+| bun | `create/10` | json-joy | 25 | 5 × 20 | 6.03 | 7.90 | 5.59 | 8.74 | — |
+| bun | `create/10` | yjs-v2 | 25 | 5 × 20 | 8.00 | 10.74 | 7.41 | 12.21 | — |
+| bun | `create/10` | loro | 25 | 5 × 20 | 42.69 | 52.38 | 40.39 | 56.70 | — |
+| bun | `create+encode/10` | pulsify | 25 | 5 × 20 | 7.69 | 9.84 | 6.88 | 10.50 | 284.00 |
+| bun | `create+encode/10` | json-joy | 25 | 5 × 20 | 9.29 | 10.27 | 8.27 | 10.95 | 439.00 |
+| bun | `create+encode/10` | yjs-v2 | 25 | 5 × 20 | 15.52 | 17.98 | 14.07 | 18.16 | 449.00 |
+| bun | `create+encode/10` | loro | 25 | 5 × 20 | 83.85 | 91.06 | 79.94 | 91.79 | 1030.00 |
+| bun | `create+encode/10` | yjs-v1 | 25 | 5 × 20 | 12.20 | 13.18 | 10.95 | 13.55 | 593.00 |
+| bun | `create/1000` | pulsify | 25 | 2 × 2 | 246.42 | 262.10 | 238.44 | 264.71 | — |
+| bun | `create/1000` | json-joy | 25 | 2 × 2 | 449.42 | 466.56 | 427.50 | 467.93 | — |
+| bun | `create/1000` | yjs-v2 | 25 | 2 × 2 | 313.55 | 324.95 | 308.31 | 327.26 | — |
+| bun | `create/1000` | loro | 25 | 2 × 2 | 3090.48 | 3232.57 | 3008.65 | 3251.72 | — |
+| bun | `create+encode/1000` | pulsify | 25 | 2 × 2 | 284.54 | 294.26 | 264.99 | 300.28 | 17027.00 |
+| bun | `create+encode/1000` | json-joy | 25 | 2 × 2 | 690.89 | 725.51 | 667.24 | 735.65 | 36766.00 |
+| bun | `create+encode/1000` | yjs-v2 | 25 | 2 × 2 | 462.63 | 509.61 | 452.55 | 521.61 | 30012.00 |
+| bun | `create+encode/1000` | loro | 25 | 2 × 2 | 4685.22 | 4915.16 | 4611.77 | 4932.37 | 49733.00 |
+| bun | `create+encode/1000` | yjs-v1 | 25 | 2 × 2 | 486.98 | 524.81 | 475.95 | 563.16 | 47879.00 |
+| bun | `export-first/1000` | pulsify | 25 | 16 × 1 | 34.03 | 40.83 | 30.26 | 44.83 | 17027.00 |
+| bun | `export-first/1000` | json-joy | 25 | 16 × 1 | 266.52 | 284.18 | 252.84 | 288.19 | 36766.00 |
+| bun | `export-first/1000` | yjs-v2 | 25 | 16 × 1 | 167.00 | 175.40 | 150.77 | 175.53 | 30012.00 |
+| bun | `export-first/1000` | loro | 25 | 16 × 1 | 1617.69 | 1730.53 | 1595.47 | 1803.25 | 49733.00 |
+| bun | `export-first/1000` | yjs-v1 | 25 | 16 × 1 | 186.95 | 200.40 | 179.22 | 202.53 | 47879.00 |
+| bun | `export-repeat/1000` | pulsify | 25 | 40 × 1 | 3.46 | 4.33 | 3.16 | 6.36 | 17027.00 |
+| bun | `export-repeat/1000` | json-joy | 25 | 40 × 1 | 242.88 | 267.42 | 230.96 | 282.48 | 36766.00 |
+| bun | `export-repeat/1000` | yjs-v2 | 25 | 40 × 1 | 146.23 | 177.53 | 140.19 | 202.99 | 30012.00 |
+| bun | `export-repeat/1000` | loro | 25 | 40 × 1 | 39.28 | 53.54 | 37.82 | 69.04 | 49733.00 |
+| bun | `export-repeat/1000` | yjs-v1 | 25 | 40 × 1 | 182.48 | 195.39 | 168.57 | 208.04 | 47879.00 |
 | bun | `read-count/10` | pulsify | 25 | 1 × 100000 | 0.02 | 0.02 | 0.02 | 0.02 | — |
-| bun | `read-count/10` | json-joy | 25 | 1 × 100000 | 0.01 | 0.01 | 0.01 | 0.01 | — |
+| bun | `read-count/10` | json-joy | 25 | 1 × 100000 | 0.01 | 0.01 | 0.00 | 0.01 | — |
 | bun | `read-count/10` | yjs-v2 | 25 | 1 × 100000 | 0.01 | 0.01 | 0.01 | 0.01 | — |
-| bun | `read-count/10` | loro | 25 | 1 × 100000 | 0.13 | 0.15 | 0.13 | 0.15 | — |
-| bun | `mutate/history-0` | pulsify | 25 | 40 × 200 | 0.22 | 0.30 | 0.19 | 0.35 | — |
-| bun | `mutate/history-0` | json-joy | 25 | 40 × 200 | 0.22 | 0.24 | 0.20 | 0.25 | — |
-| bun | `mutate/history-0` | yjs-v2 | 25 | 40 × 200 | 0.79 | 0.97 | 0.75 | 0.98 | — |
-| bun | `mutate/history-0` | loro | 25 | 40 × 200 | 1.22 | 1.44 | 1.14 | 1.44 | — |
-| bun | `mutate/history-1000` | pulsify | 25 | 40 × 200 | 0.20 | 0.22 | 0.19 | 0.23 | — |
-| bun | `mutate/history-1000` | json-joy | 25 | 40 × 200 | 0.21 | 0.25 | 0.20 | 0.29 | — |
-| bun | `mutate/history-1000` | yjs-v2 | 25 | 40 × 200 | 0.78 | 0.82 | 0.75 | 0.83 | — |
-| bun | `mutate/history-1000` | loro | 25 | 40 × 200 | 1.25 | 1.36 | 1.16 | 1.37 | — |
-| bun | `mutate/history-5000` | pulsify | 25 | 40 × 200 | 0.19 | 0.21 | 0.19 | 0.23 | — |
-| bun | `mutate/history-5000` | json-joy | 25 | 40 × 200 | 0.21 | 0.23 | 0.21 | 0.24 | — |
-| bun | `mutate/history-5000` | yjs-v2 | 25 | 40 × 200 | 0.77 | 0.86 | 0.73 | 1.18 | — |
-| bun | `mutate/history-5000` | loro | 25 | 40 × 200 | 1.18 | 1.28 | 1.15 | 1.30 | — |
-| bun | `batch-mutate/100` | pulsify | 25 | 8 × 10 | 0.19 | 0.20 | 0.18 | 0.20 | — |
-| bun | `batch-mutate/100` | json-joy | 25 | 8 × 10 | 0.19 | 0.20 | 0.19 | 0.21 | — |
-| bun | `batch-mutate/100` | yjs-v2 | 25 | 8 × 10 | 0.14 | 0.15 | 0.13 | 0.16 | — |
-| bun | `batch-mutate/100` | loro | 25 | 8 × 10 | 0.45 | 0.49 | 0.45 | 0.49 | — |
-| bun | `list-append/10` | pulsify | 25 | 10 × 100 | 0.75 | 0.85 | 0.66 | 0.92 | — |
-| bun | `list-append/10` | json-joy | 25 | 10 × 100 | 0.69 | 0.83 | 0.63 | 1.27 | — |
-| bun | `list-append/10` | yjs-v2 | 25 | 10 × 100 | 1.12 | 1.22 | 1.09 | 1.27 | — |
-| bun | `list-append/10` | loro | 25 | 10 × 100 | 3.93 | 4.06 | 3.88 | 4.21 | — |
-| bun | `batch-append/100` | pulsify | 25 | 4 × 5 | 0.64 | 0.72 | 0.62 | 0.74 | — |
-| bun | `batch-append/100` | json-joy | 25 | 4 × 5 | 0.63 | 0.65 | 0.62 | 0.66 | — |
-| bun | `batch-append/100` | yjs-v2 | 25 | 4 × 5 | 0.67 | 0.69 | 0.65 | 0.80 | — |
-| bun | `batch-append/100` | loro | 25 | 4 × 5 | 3.15 | 3.25 | 3.08 | 3.31 | — |
-| bun | `edit+encode/10` | pulsify | 25 | 8 × 100 | 1.22 | 1.42 | 1.05 | 1.54 | 104.00 |
-| bun | `edit+encode/10` | json-joy | 25 | 8 × 100 | 2.02 | 2.78 | 1.78 | 2.88 | 58.79 |
-| bun | `edit+encode/10` | yjs-v2 | 25 | 8 × 100 | 4.81 | 6.47 | 4.46 | 6.96 | 33.44 |
-| bun | `edit+encode/10` | loro | 25 | 8 × 100 | 7.28 | 7.96 | 6.62 | 9.13 | 86.57 |
-| bun | `edit+encode/10` | yjs-v1 | 25 | 8 × 100 | 1.92 | 2.40 | 1.68 | 2.62 | 23.54 |
-| bun | `delta-roundtrip/10` | pulsify | 25 | 8 × 50 | 2.91 | 3.39 | 2.55 | 3.41 | 104.00 |
-| bun | `delta-roundtrip/10` | json-joy | 25 | 8 × 50 | 3.13 | 3.66 | 2.94 | 4.14 | 63.88 |
-| bun | `delta-roundtrip/10` | yjs-v2 | 25 | 8 × 50 | 6.58 | 7.51 | 6.17 | 7.54 | 32.94 |
-| bun | `delta-roundtrip/10` | loro | 25 | 8 × 50 | 14.50 | 15.80 | 13.41 | 16.71 | 86.00 |
-| bun | `delta-roundtrip/10` | yjs-v1 | 25 | 8 × 50 | 3.23 | 3.46 | 3.01 | 3.53 | 22.96 |
-| bun | `delta-roundtrip/1000` | pulsify | 25 | 16 × 5 | 4.27 | 4.99 | 3.99 | 7.37 | 104.00 |
-| bun | `delta-roundtrip/1000` | json-joy | 25 | 16 × 5 | 109.33 | 118.01 | 100.15 | 122.10 | 70.60 |
-| bun | `delta-roundtrip/1000` | yjs-v2 | 25 | 16 × 5 | 16.46 | 21.69 | 15.85 | 23.31 | 34.20 |
-| bun | `delta-roundtrip/1000` | loro | 25 | 16 × 5 | 23.17 | 26.91 | 21.83 | 34.40 | 88.00 |
-| bun | `delta-roundtrip/1000` | yjs-v1 | 25 | 16 × 5 | 12.99 | 15.10 | 12.23 | 15.83 | 25.20 |
-| bun | `initial-load+materialize/10` | pulsify | 25 | 8 × 10 | 7.42 | 8.09 | 7.07 | 8.35 | 284.00 |
-| bun | `initial-load+materialize/10` | json-joy | 25 | 8 × 10 | 9.20 | 9.84 | 8.96 | 13.23 | 439.00 |
-| bun | `initial-load+materialize/10` | yjs-v2 | 25 | 8 × 10 | 11.12 | 11.67 | 10.69 | 11.76 | 449.00 |
-| bun | `initial-load+materialize/10` | loro | 25 | 8 × 10 | 36.19 | 37.88 | 34.61 | 38.01 | 1030.00 |
-| bun | `initial-load+materialize/10` | yjs-v1 | 25 | 8 × 10 | 12.22 | 12.65 | 11.46 | 12.66 | 593.00 |
-| bun | `initial-load/1000` | pulsify | 25 | 2 × 2 | 330.84 | 348.97 | 318.56 | 357.59 | 17027.00 |
-| bun | `initial-load/1000` | json-joy | 25 | 2 × 2 | 255.84 | 266.87 | 246.19 | 276.68 | 36766.00 |
-| bun | `initial-load/1000` | yjs-v2 | 25 | 2 × 2 | 435.73 | 460.39 | 416.05 | 466.22 | 30012.00 |
-| bun | `initial-load/1000` | loro | 25 | 2 × 2 | 143.69 | 148.03 | 137.72 | 154.19 | 49733.00 |
-| bun | `initial-load/1000` | yjs-v1 | 25 | 2 × 2 | 525.76 | 575.72 | 510.05 | 611.96 | 47879.00 |
-| bun | `initial-load+materialize/1000` | pulsify | 25 | 2 × 2 | 345.60 | 351.67 | 327.35 | 399.21 | 17027.00 |
-| bun | `initial-load+materialize/1000` | json-joy | 25 | 2 × 2 | 628.51 | 651.61 | 616.06 | 654.55 | 36766.00 |
-| bun | `initial-load+materialize/1000` | yjs-v2 | 25 | 2 × 2 | 504.79 | 531.95 | 482.52 | 545.73 | 30012.00 |
-| bun | `initial-load+materialize/1000` | loro | 25 | 2 × 2 | 1615.84 | 1676.95 | 1587.52 | 1690.10 | 49733.00 |
-| bun | `initial-load+materialize/1000` | yjs-v1 | 25 | 2 × 2 | 601.39 | 619.56 | 578.74 | 621.90 | 47879.00 |
-| bun | `offline-merge/100-per-peer` | pulsify | 25 | 16 × 1 | 23.57 | 40.31 | 16.66 | 45.14 | 505.00 |
-| bun | `offline-merge/100-per-peer` | json-joy | 25 | 16 × 1 | 25.61 | 46.10 | 23.24 | 67.66 | 139.00 |
-| bun | `offline-merge/100-per-peer` | yjs-v2 | 25 | 16 × 1 | 23.66 | 32.04 | 20.62 | 36.47 | 97.00 |
-| bun | `offline-merge/100-per-peer` | loro | 25 | 16 × 1 | 137.35 | 213.14 | 130.33 | 433.71 | 1624.00 |
-| bun | `offline-merge/100-per-peer` | yjs-v1 | 25 | 16 × 1 | 17.00 | 29.99 | 14.74 | 43.73 | 75.00 |
-| bun | `upstream-map-conflict/16-peers` | pulsify | 25 | 16 × 1 | 34.46 | 38.01 | 31.07 | 44.39 | 1728.00 |
-| bun | `upstream-map-conflict/16-peers` | json-joy | 25 | 16 × 1 | 27.03 | 36.43 | 24.19 | 37.40 | 1024.00 |
-| bun | `upstream-map-conflict/16-peers` | yjs-v2 | 25 | 16 × 1 | 52.09 | 57.85 | 49.50 | 59.98 | 512.00 |
-| bun | `upstream-map-conflict/16-peers` | loro | 25 | 16 × 1 | 321.90 | 347.28 | 304.35 | 367.47 | 1536.00 |
-| bun | `upstream-map-conflict/16-peers` | yjs-v1 | 25 | 16 × 1 | 40.52 | 48.04 | 37.47 | 57.41 | 336.00 |
-| bun | `upstream-map-conflict-batch/16-peers` | pulsify | 25 | 16 × 1 | 33.14 | 38.72 | 29.68 | 44.11 | 1728.00 |
-| bun | `upstream-map-conflict-batch/16-peers` | json-joy | 25 | 16 × 1 | 26.22 | 32.13 | 23.62 | 45.41 | 1024.00 |
-| bun | `upstream-map-conflict-batch/16-peers` | yjs-v2 | 25 | 16 × 1 | 34.25 | 37.57 | 31.08 | 93.38 | 512.00 |
-| bun | `upstream-map-conflict-batch/16-peers` | loro | 25 | 16 × 1 | 179.02 | 210.39 | 169.63 | 228.54 | 1536.00 |
-| bun | `upstream-map-conflict-batch/16-peers` | yjs-v1 | 25 | 16 × 1 | 22.48 | 26.77 | 20.44 | 28.17 | 336.00 |
-| bun | `aged-session/8-peers` | pulsify | 10 | 1 × 1 | 150444.21 | 221369.71 | 125499.83 | 221369.71 | 4415728.00 |
-| bun | `aged-session/8-peers` | json-joy | 10 | 1 × 1 | 172385.54 | 274180.50 | 135445.12 | 274180.50 | 1837175.00 |
-| bun | `aged-session/8-peers` | yjs-v2 | 10 | 1 × 1 | 121785.79 | 195918.21 | 104756.54 | 195918.21 | 934403.00 |
-| bun | `aged-session/8-peers` | loro | 10 | 1 × 1 | 374377.75 | 391193.50 | 324671.17 | 391193.50 | 958164.00 |
-| bun | `aged-session/8-peers` | yjs-v1 | 10 | 1 × 1 | 122835.29 | 171503.87 | 101914.33 | 171503.87 | 1260102.00 |
-| bun | `aged-encode/8-peers` | pulsify | 10 | 1 × 1 | 2005.58 | 2359.58 | 1910.83 | 2359.58 | 383432.00 |
-| bun | `aged-encode/8-peers` | json-joy | 10 | 1 × 1 | 465.96 | 629.58 | 396.67 | 629.58 | 24551.00 |
-| bun | `aged-encode/8-peers` | yjs-v2 | 10 | 1 × 1 | 701.96 | 1590.50 | 601.50 | 1590.50 | 45100.00 |
-| bun | `aged-encode/8-peers` | loro | 10 | 1 × 1 | 3959.12 | 4818.29 | 3818.50 | 4818.29 | 120980.00 |
-| bun | `aged-encode/8-peers` | yjs-v1 | 10 | 1 × 1 | 582.92 | 774.63 | 501.42 | 774.63 | 61348.00 |
-| bun | `aged-encode/8-peers` | loro-shallow | 10 | 1 × 1 | 24076.50 | 24983.25 | 23330.46 | 24983.25 | 130060.00 |
-| bun | `aged-load+materialize/8-peers` | pulsify | 10 | 1 × 1 | 8182.37 | 9117.50 | 7742.21 | 9117.50 | 383432.00 |
-| bun | `aged-load+materialize/8-peers` | json-joy | 10 | 1 × 1 | 959.96 | 1534.21 | 890.21 | 1534.21 | 24551.00 |
-| bun | `aged-load+materialize/8-peers` | yjs-v2 | 10 | 1 × 1 | 3265.04 | 3871.08 | 3152.83 | 3871.08 | 45100.00 |
-| bun | `aged-load+materialize/8-peers` | loro | 10 | 1 × 1 | 1402.87 | 1527.08 | 1347.92 | 1527.08 | 120980.00 |
-| bun | `aged-load+materialize/8-peers` | yjs-v1 | 10 | 1 × 1 | 3232.38 | 5698.79 | 3041.67 | 5698.79 | 61348.00 |
-| bun | `aged-load+materialize/8-peers` | loro-shallow | 10 | 1 × 1 | 1646.67 | 1760.75 | 1585.88 | 1760.75 | 130060.00 |
-| bun | `aged-catch-up/8-peers` | pulsify | 10 | 1 × 1 | 5622.92 | 7846.13 | 5284.87 | 7846.13 | 198759.00 |
-| bun | `aged-catch-up/8-peers` | json-joy | 10 | 1 × 1 | 2507.46 | 3731.04 | 2294.71 | 3731.04 | 36181.00 |
-| bun | `aged-catch-up/8-peers` | yjs-v2 | 10 | 1 × 1 | 3037.00 | 3511.12 | 2807.38 | 3511.12 | 27821.00 |
-| bun | `aged-catch-up/8-peers` | loro | 10 | 1 × 1 | 7243.67 | 7615.42 | 7044.50 | 7615.42 | 49144.00 |
-| bun | `aged-catch-up/8-peers` | yjs-v1 | 10 | 1 × 1 | 2819.79 | 4245.33 | 2614.25 | 4245.33 | 37641.00 |
+| bun | `read-count/10` | loro | 25 | 1 × 100000 | 0.13 | 0.13 | 0.12 | 0.13 | — |
+| bun | `mutate/history-0` | pulsify | 25 | 40 × 200 | 0.22 | 0.23 | 0.19 | 0.31 | — |
+| bun | `mutate/history-0` | json-joy | 25 | 40 × 200 | 0.21 | 0.22 | 0.21 | 0.22 | — |
+| bun | `mutate/history-0` | yjs-v2 | 25 | 40 × 200 | 0.77 | 0.79 | 0.76 | 0.80 | — |
+| bun | `mutate/history-0` | loro | 25 | 40 × 200 | 1.16 | 1.19 | 1.15 | 1.23 | — |
+| bun | `mutate/history-1000` | pulsify | 25 | 40 × 200 | 0.19 | 0.21 | 0.18 | 0.22 | — |
+| bun | `mutate/history-1000` | json-joy | 25 | 40 × 200 | 0.22 | 0.23 | 0.21 | 0.24 | — |
+| bun | `mutate/history-1000` | yjs-v2 | 25 | 40 × 200 | 0.78 | 0.86 | 0.76 | 1.65 | — |
+| bun | `mutate/history-1000` | loro | 25 | 40 × 200 | 1.20 | 1.29 | 1.16 | 1.33 | — |
+| bun | `mutate/history-5000` | pulsify | 25 | 40 × 200 | 0.19 | 0.20 | 0.19 | 0.20 | — |
+| bun | `mutate/history-5000` | json-joy | 25 | 40 × 200 | 0.22 | 0.22 | 0.21 | 0.23 | — |
+| bun | `mutate/history-5000` | yjs-v2 | 25 | 40 × 200 | 0.76 | 0.79 | 0.75 | 0.85 | — |
+| bun | `mutate/history-5000` | loro | 25 | 40 × 200 | 1.19 | 1.23 | 1.16 | 1.24 | — |
+| bun | `batch-mutate/100` | pulsify | 25 | 8 × 10 | 0.18 | 0.22 | 0.18 | 0.22 | — |
+| bun | `batch-mutate/100` | json-joy | 25 | 8 × 10 | 0.20 | 0.20 | 0.19 | 0.21 | — |
+| bun | `batch-mutate/100` | yjs-v2 | 25 | 8 × 10 | 0.14 | 0.15 | 0.14 | 0.16 | — |
+| bun | `batch-mutate/100` | loro | 25 | 8 × 10 | 0.46 | 0.49 | 0.45 | 0.52 | — |
+| bun | `list-append/10` | pulsify | 25 | 10 × 100 | 0.72 | 1.03 | 0.66 | 2.79 | — |
+| bun | `list-append/10` | json-joy | 25 | 10 × 100 | 0.70 | 0.83 | 0.64 | 0.86 | — |
+| bun | `list-append/10` | yjs-v2 | 25 | 10 × 100 | 1.15 | 1.24 | 1.08 | 1.25 | — |
+| bun | `list-append/10` | loro | 25 | 10 × 100 | 3.99 | 4.14 | 3.91 | 5.09 | — |
+| bun | `batch-append/100` | pulsify | 25 | 4 × 5 | 0.64 | 0.66 | 0.61 | 0.66 | — |
+| bun | `batch-append/100` | json-joy | 25 | 4 × 5 | 0.64 | 0.66 | 0.63 | 0.67 | — |
+| bun | `batch-append/100` | yjs-v2 | 25 | 4 × 5 | 0.68 | 0.73 | 0.66 | 0.73 | — |
+| bun | `batch-append/100` | loro | 25 | 4 × 5 | 3.17 | 3.26 | 3.09 | 3.26 | — |
+| bun | `edit+encode/10` | pulsify | 25 | 8 × 100 | 0.80 | 0.91 | 0.73 | 1.16 | 24.00 |
+| bun | `edit+encode/10` | json-joy | 25 | 8 × 100 | 1.97 | 2.12 | 1.79 | 2.34 | 58.79 |
+| bun | `edit+encode/10` | yjs-v2 | 25 | 8 × 100 | 4.38 | 5.83 | 4.17 | 7.02 | 33.44 |
+| bun | `edit+encode/10` | loro | 25 | 8 × 100 | 6.74 | 7.49 | 6.35 | 8.06 | 86.57 |
+| bun | `edit+encode/10` | yjs-v1 | 25 | 8 × 100 | 1.80 | 2.23 | 1.64 | 2.26 | 23.54 |
+| bun | `delta-roundtrip/10` | pulsify | 25 | 8 × 50 | 2.03 | 2.14 | 1.81 | 2.26 | 24.00 |
+| bun | `delta-roundtrip/10` | json-joy | 25 | 8 × 50 | 3.00 | 3.60 | 2.83 | 3.68 | 63.88 |
+| bun | `delta-roundtrip/10` | yjs-v2 | 25 | 8 × 50 | 6.31 | 6.60 | 6.14 | 6.74 | 32.94 |
+| bun | `delta-roundtrip/10` | loro | 25 | 8 × 50 | 13.49 | 13.86 | 13.23 | 14.03 | 86.00 |
+| bun | `delta-roundtrip/10` | yjs-v1 | 25 | 8 × 50 | 3.13 | 3.42 | 3.04 | 3.90 | 22.96 |
+| bun | `delta-roundtrip/1000` | pulsify | 25 | 16 × 5 | 3.16 | 3.50 | 2.84 | 5.33 | 24.00 |
+| bun | `delta-roundtrip/1000` | json-joy | 25 | 16 × 5 | 107.82 | 116.74 | 98.10 | 116.85 | 70.60 |
+| bun | `delta-roundtrip/1000` | yjs-v2 | 25 | 16 × 5 | 16.01 | 16.68 | 15.63 | 18.09 | 34.20 |
+| bun | `delta-roundtrip/1000` | loro | 25 | 16 × 5 | 23.11 | 24.81 | 21.97 | 25.11 | 88.00 |
+| bun | `delta-roundtrip/1000` | yjs-v1 | 25 | 16 × 5 | 12.42 | 13.55 | 12.04 | 17.46 | 25.20 |
+| bun | `initial-load+materialize/10` | pulsify | 25 | 8 × 10 | 7.08 | 7.69 | 6.69 | 7.95 | 284.00 |
+| bun | `initial-load+materialize/10` | json-joy | 25 | 8 × 10 | 9.40 | 9.93 | 8.90 | 10.29 | 439.00 |
+| bun | `initial-load+materialize/10` | yjs-v2 | 25 | 8 × 10 | 11.18 | 12.80 | 10.60 | 18.93 | 449.00 |
+| bun | `initial-load+materialize/10` | loro | 25 | 8 × 10 | 36.14 | 40.79 | 34.88 | 42.00 | 1030.00 |
+| bun | `initial-load+materialize/10` | yjs-v1 | 25 | 8 × 10 | 12.47 | 13.18 | 11.89 | 13.22 | 593.00 |
+| bun | `initial-load/1000` | pulsify | 25 | 2 × 2 | 310.87 | 445.25 | 297.92 | 463.33 | 17027.00 |
+| bun | `initial-load/1000` | json-joy | 25 | 2 × 2 | 256.22 | 291.93 | 242.94 | 303.98 | 36766.00 |
+| bun | `initial-load/1000` | yjs-v2 | 25 | 2 × 2 | 443.22 | 565.88 | 420.72 | 589.77 | 30012.00 |
+| bun | `initial-load/1000` | loro | 25 | 2 × 2 | 146.24 | 200.02 | 138.84 | 216.32 | 49733.00 |
+| bun | `initial-load/1000` | yjs-v1 | 25 | 2 × 2 | 540.17 | 677.14 | 511.69 | 738.50 | 47879.00 |
+| bun | `initial-load+materialize/1000` | pulsify | 25 | 2 × 2 | 327.70 | 455.11 | 315.69 | 574.56 | 17027.00 |
+| bun | `initial-load+materialize/1000` | json-joy | 25 | 2 × 2 | 635.80 | 721.80 | 619.27 | 873.71 | 36766.00 |
+| bun | `initial-load+materialize/1000` | yjs-v2 | 25 | 2 × 2 | 526.81 | 574.20 | 508.64 | 581.26 | 30012.00 |
+| bun | `initial-load+materialize/1000` | loro | 25 | 2 × 2 | 1652.21 | 1815.48 | 1626.96 | 1831.49 | 49733.00 |
+| bun | `initial-load+materialize/1000` | yjs-v1 | 25 | 2 × 2 | 619.96 | 650.64 | 600.66 | 692.39 | 47879.00 |
+| bun | `offline-merge/100-per-peer` | pulsify | 25 | 16 × 1 | 17.95 | 24.90 | 14.26 | 49.44 | 66.00 |
+| bun | `offline-merge/100-per-peer` | json-joy | 25 | 16 × 1 | 24.73 | 28.60 | 22.29 | 29.36 | 139.00 |
+| bun | `offline-merge/100-per-peer` | yjs-v2 | 25 | 16 × 1 | 23.72 | 26.06 | 22.10 | 28.36 | 97.00 |
+| bun | `offline-merge/100-per-peer` | loro | 25 | 16 × 1 | 138.06 | 143.65 | 133.67 | 144.92 | 1624.00 |
+| bun | `offline-merge/100-per-peer` | yjs-v1 | 25 | 16 × 1 | 16.32 | 20.69 | 15.29 | 22.57 | 75.00 |
+| bun | `upstream-map-conflict/16-peers` | pulsify | 25 | 16 × 1 | 34.96 | 42.08 | 31.41 | 45.36 | 464.00 |
+| bun | `upstream-map-conflict/16-peers` | json-joy | 25 | 16 × 1 | 26.45 | 28.62 | 24.28 | 28.99 | 1024.00 |
+| bun | `upstream-map-conflict/16-peers` | yjs-v2 | 25 | 16 × 1 | 51.79 | 59.26 | 47.66 | 61.07 | 512.00 |
+| bun | `upstream-map-conflict/16-peers` | loro | 25 | 16 × 1 | 302.61 | 309.11 | 295.80 | 312.64 | 1536.00 |
+| bun | `upstream-map-conflict/16-peers` | yjs-v1 | 25 | 16 × 1 | 40.35 | 45.15 | 37.87 | 49.90 | 336.00 |
+| bun | `upstream-map-conflict-batch/16-peers` | pulsify | 25 | 16 × 1 | 31.52 | 35.10 | 28.57 | 36.15 | 464.00 |
+| bun | `upstream-map-conflict-batch/16-peers` | json-joy | 25 | 16 × 1 | 25.87 | 28.49 | 24.11 | 30.67 | 1024.00 |
+| bun | `upstream-map-conflict-batch/16-peers` | yjs-v2 | 25 | 16 × 1 | 33.36 | 38.54 | 31.43 | 38.95 | 512.00 |
+| bun | `upstream-map-conflict-batch/16-peers` | loro | 25 | 16 × 1 | 176.31 | 187.71 | 170.08 | 187.86 | 1536.00 |
+| bun | `upstream-map-conflict-batch/16-peers` | yjs-v1 | 25 | 16 × 1 | 22.68 | 25.24 | 21.12 | 25.80 | 336.00 |
+| bun | `aged-session/8-peers` | pulsify | 10 | 1 × 1 | 56708.08 | 88101.29 | 51057.08 | 88101.29 | 615855.00 |
+| bun | `aged-session/8-peers` | json-joy | 10 | 1 × 1 | 137364.46 | 159571.42 | 128256.83 | 159571.42 | 1837175.00 |
+| bun | `aged-session/8-peers` | yjs-v2 | 10 | 1 × 1 | 105107.00 | 173446.04 | 102024.08 | 173446.04 | 934403.00 |
+| bun | `aged-session/8-peers` | loro | 10 | 1 × 1 | 327733.71 | 390624.25 | 308488.62 | 390624.25 | 958164.00 |
+| bun | `aged-session/8-peers` | yjs-v1 | 10 | 1 × 1 | 109443.33 | 114849.67 | 99239.00 | 114849.67 | 1260102.00 |
+| bun | `aged-encode/8-peers` | pulsify | 10 | 1 × 1 | 487.17 | 768.92 | 416.83 | 768.92 | 18591.00 |
+| bun | `aged-encode/8-peers` | json-joy | 10 | 1 × 1 | 438.50 | 661.04 | 386.71 | 661.04 | 24551.00 |
+| bun | `aged-encode/8-peers` | yjs-v2 | 10 | 1 × 1 | 673.67 | 1206.79 | 593.62 | 1206.79 | 45100.00 |
+| bun | `aged-encode/8-peers` | loro | 10 | 1 × 1 | 3933.83 | 4060.92 | 3853.17 | 4060.92 | 120980.00 |
+| bun | `aged-encode/8-peers` | yjs-v1 | 10 | 1 × 1 | 601.63 | 844.25 | 530.62 | 844.25 | 61348.00 |
+| bun | `aged-encode/8-peers` | loro-shallow | 10 | 1 × 1 | 24048.83 | 28704.21 | 23394.33 | 28704.21 | 130060.00 |
+| bun | `aged-load+materialize/8-peers` | pulsify | 10 | 1 × 1 | 600.67 | 785.50 | 554.75 | 785.50 | 18591.00 |
+| bun | `aged-load+materialize/8-peers` | json-joy | 10 | 1 × 1 | 959.88 | 1112.83 | 897.75 | 1112.83 | 24551.00 |
+| bun | `aged-load+materialize/8-peers` | yjs-v2 | 10 | 1 × 1 | 3313.96 | 3630.00 | 3213.29 | 3630.00 | 45100.00 |
+| bun | `aged-load+materialize/8-peers` | loro | 10 | 1 × 1 | 1389.33 | 1601.96 | 1343.33 | 1601.96 | 120980.00 |
+| bun | `aged-load+materialize/8-peers` | yjs-v1 | 10 | 1 × 1 | 3164.13 | 3416.21 | 3058.37 | 3416.21 | 61348.00 |
+| bun | `aged-load+materialize/8-peers` | loro-shallow | 10 | 1 × 1 | 1620.21 | 1685.46 | 1573.25 | 1685.46 | 130060.00 |
+| bun | `aged-catch-up/8-peers` | pulsify | 10 | 1 × 1 | 903.21 | 946.25 | 836.17 | 946.25 | 15627.00 |
+| bun | `aged-catch-up/8-peers` | json-joy | 10 | 1 × 1 | 2404.62 | 3299.29 | 2278.88 | 3299.29 | 36181.00 |
+| bun | `aged-catch-up/8-peers` | yjs-v2 | 10 | 1 × 1 | 2896.12 | 3754.33 | 2725.50 | 3754.33 | 27821.00 |
+| bun | `aged-catch-up/8-peers` | loro | 10 | 1 × 1 | 7263.29 | 7759.71 | 7041.46 | 7759.71 | 49144.00 |
+| bun | `aged-catch-up/8-peers` | yjs-v1 | 10 | 1 × 1 | 2729.00 | 2784.25 | 2626.42 | 2784.25 | 37641.00 |
+| bun | `aged-versioned-session/8-peers` | pulsify | 10 | 1 × 1 | 160693.08 | 204458.46 | 151643.67 | 204458.46 | 853038.00 |
+| bun | `aged-versioned-session/8-peers` | json-joy | 10 | 1 × 1 | 119824.08 | 126287.54 | 115286.46 | 126287.54 | 1571362.00 |
+| bun | `aged-versioned-session/8-peers` | loro | 10 | 1 × 1 | 309468.92 | 317021.71 | 306594.13 | 317021.71 | 958164.00 |
+| bun | `aged-versioned-encode/8-peers` | pulsify | 10 | 1 × 1 | 4849.75 | 7213.33 | 4602.42 | 7213.33 | 119432.00 |
+| bun | `aged-versioned-encode/8-peers` | json-joy | 10 | 1 × 1 | 2520.29 | 2618.42 | 2326.13 | 2618.42 | 248394.00 |
+| bun | `aged-versioned-encode/8-peers` | loro | 10 | 1 × 1 | 4079.33 | 7481.71 | 3818.17 | 7481.71 | 120980.00 |
+| bun | `aged-versioned-load+materialize/8-peers` | pulsify | 10 | 1 × 1 | 5089.83 | 5149.62 | 4835.79 | 5149.62 | 119432.00 |
+| bun | `aged-versioned-load+materialize/8-peers` | json-joy | 10 | 1 × 1 | 6749.79 | 7096.17 | 6326.29 | 7096.17 | 248394.00 |
+| bun | `aged-versioned-load+materialize/8-peers` | loro | 10 | 1 × 1 | 1393.92 | 1475.12 | 1333.42 | 1475.12 | 120980.00 |
+| bun | `aged-versioned-catch-up/8-peers` | pulsify | 10 | 1 × 1 | 9911.08 | 13075.33 | 9485.38 | 13075.33 | 49113.00 |
+| bun | `aged-versioned-catch-up/8-peers` | json-joy | 10 | 1 × 1 | 5445.42 | 6965.04 | 5040.54 | 6965.04 | 98062.00 |
+| bun | `aged-versioned-catch-up/8-peers` | loro | 10 | 1 × 1 | 7252.46 | 8423.87 | 7055.92 | 8423.87 | 49144.00 |
+| bun | `aged-versioned-checkout/8-peers` | pulsify | 10 | 1 × 1 | 6811.87 | 6909.29 | 6510.54 | 6909.29 | — |
+| bun | `aged-versioned-checkout/8-peers` | json-joy | 10 | 1 × 1 | 2574.83 | 2729.50 | 2363.87 | 2729.50 | — |
+| bun | `aged-versioned-checkout/8-peers` | loro | 10 | 1 × 1 | 16367.63 | 17112.13 | 15852.42 | 17112.13 | — |
 | bun | `proxy-overhead/read-count` | native-json-joy | 25 | 1 × 100000 | 0.01 | 0.01 | 0.01 | 0.01 | — |
-| bun | `proxy-overhead/read-count` | pulsify-direct | 25 | 1 × 100000 | 0.01 | 0.01 | 0.00 | 0.01 | — |
+| bun | `proxy-overhead/read-count` | pulsify-direct | 25 | 1 × 100000 | 0.01 | 0.01 | 0.01 | 0.01 | — |
 | bun | `proxy-overhead/read-count` | pulsify-proxy | 25 | 1 × 100000 | 0.02 | 0.02 | 0.02 | 0.02 | — |
-| bun | `proxy-overhead/mutate-history-0` | native-json-joy | 25 | 40 × 200 | 0.22 | 0.23 | 0.22 | 0.23 | — |
-| bun | `proxy-overhead/mutate-history-0` | pulsify-direct | 25 | 40 × 200 | 0.21 | 0.22 | 0.20 | 0.25 | — |
-| bun | `proxy-overhead/mutate-history-0` | pulsify-proxy | 25 | 40 × 200 | 0.22 | 0.23 | 0.21 | 0.24 | — |
-| bun | `proxy-overhead/mutate-history-1000` | native-json-joy | 25 | 40 × 200 | 0.22 | 0.25 | 0.21 | 0.26 | — |
-| bun | `proxy-overhead/mutate-history-1000` | pulsify-direct | 25 | 40 × 200 | 0.21 | 0.21 | 0.20 | 0.22 | — |
-| bun | `proxy-overhead/mutate-history-1000` | pulsify-proxy | 25 | 40 × 200 | 0.21 | 0.22 | 0.21 | 0.23 | — |
-| bun | `proxy-overhead/mutate-history-5000` | native-json-joy | 25 | 40 × 200 | 0.22 | 0.25 | 0.22 | 0.25 | — |
-| bun | `proxy-overhead/mutate-history-5000` | pulsify-direct | 25 | 40 × 200 | 0.21 | 0.23 | 0.20 | 0.24 | — |
-| bun | `proxy-overhead/mutate-history-5000` | pulsify-proxy | 25 | 40 × 200 | 0.22 | 0.22 | 0.21 | 0.24 | — |
+| bun | `proxy-overhead/mutate-history-0` | native-json-joy | 25 | 40 × 200 | 0.22 | 0.23 | 0.22 | 0.33 | — |
+| bun | `proxy-overhead/mutate-history-0` | pulsify-direct | 25 | 40 × 200 | 0.29 | 0.31 | 0.27 | 0.38 | — |
+| bun | `proxy-overhead/mutate-history-0` | pulsify-proxy | 25 | 40 × 200 | 0.30 | 0.31 | 0.27 | 0.32 | — |
+| bun | `proxy-overhead/mutate-history-1000` | native-json-joy | 25 | 40 × 200 | 0.22 | 0.24 | 0.22 | 0.24 | — |
+| bun | `proxy-overhead/mutate-history-1000` | pulsify-direct | 25 | 40 × 200 | 0.23 | 0.24 | 0.22 | 0.24 | — |
+| bun | `proxy-overhead/mutate-history-1000` | pulsify-proxy | 25 | 40 × 200 | 0.23 | 0.25 | 0.22 | 0.25 | — |
+| bun | `proxy-overhead/mutate-history-5000` | native-json-joy | 25 | 40 × 200 | 0.23 | 0.32 | 0.22 | 0.36 | — |
+| bun | `proxy-overhead/mutate-history-5000` | pulsify-direct | 25 | 40 × 200 | 0.23 | 0.27 | 0.22 | 0.28 | — |
+| bun | `proxy-overhead/mutate-history-5000` | pulsify-proxy | 25 | 40 × 200 | 0.24 | 0.28 | 0.23 | 0.34 | — |
