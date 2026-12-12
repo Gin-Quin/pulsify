@@ -25,6 +25,7 @@ import {
 import {
 	CoreModel,
 	managedFields,
+	withoutMetadata,
 	resolveLayout,
 	type CoreNode,
 	type RestoreSource,
@@ -518,10 +519,6 @@ export function createRuntime(
 		if (initialVersion > definition.migrations.length) return false;
 		migrating = true;
 		try {
-			const application = (data: Record<string, unknown>) =>
-				Object.fromEntries(
-					Object.entries(data).filter(([key]) => !managedFields.has(key)),
-				);
 			const initial = structuredClone(model.view()) as Record<string, unknown>;
 			let before = initial;
 			const changes = new Map<string, PreparedValue>();
@@ -553,7 +550,7 @@ export function createRuntime(
 				const update = definition.migrations[version - 1]!.migrator(stored);
 				if (!update || typeof update !== "object" || Array.isArray(update))
 					throw new TypeError("Migration must return an object");
-				for (const key of ["id", "kind", "version", "generation"])
+				for (const key of managedFields)
 					if (Object.hasOwn(update, key))
 						throw new TypeError(`${key} is managed by Pulsify`);
 				const prepared = prepareValue(update);
@@ -579,7 +576,7 @@ export function createRuntime(
 						}
 					: merged;
 				if (from?.root.constant) {
-					if (!sameValue(application(before), application(after)))
+					if (!sameValue(withoutMetadata(before), withoutMetadata(after)))
 						throw new TypeError("Migration cannot change a constant document");
 					if (to && !to.root.constant)
 						throw new TypeError(
@@ -625,10 +622,8 @@ export function createRuntime(
 				}
 				before = after;
 			}
-			changes.set("version", prepareValue(model.maxVersion));
 			const normalized = before;
 			for (const [key, prepared] of changes) {
-				if (key === "version") continue;
 				const layout = fieldOf(latest, key, normalized);
 				// What a later step retired is not written, and a constant that kept
 				// its value needs no operation.
@@ -645,6 +640,7 @@ export function createRuntime(
 						model.normalize({ ...prepared, value: normalized[key] }, layout),
 					);
 			}
+			changes.set("version", prepareValue(model.maxVersion));
 			const root = model.root!;
 			// What is rebuilt as it was: a text keeps all of its characters, and
 			// the attributes they carry, which a value does not hold.
@@ -652,7 +648,7 @@ export function createRuntime(
 			const asItWas = new Set<string>();
 			if (latest)
 				for (const key of Object.keys(normalized)) {
-					if (managedFields.has(key)) continue;
+					if (managedFields.has(key) || changes.has(key)) continue;
 					const layout = fieldOf(latest, key, normalized);
 					// The rule: what the chain did not widen is rebuilt, as a new value
 					// of the new schema, and wins by its epoch.
@@ -662,16 +658,13 @@ export function createRuntime(
 							model.epoch(key, model.maxVersion)
 					)
 						continue;
-					let value = changes.get(key);
-					if (!value) {
-						asItWas.add(key);
-						kept ??= restoreSourceOf(root);
-						value = prepareValue(
-							kept.texts.some(({ path }) => path[0] === key)
-								? kept.value[key]
-								: normalized[key],
-						);
-					}
+					asItWas.add(key);
+					kept ??= restoreSourceOf(root);
+					const value = prepareValue(
+						kept.texts.some(({ path }) => path[0] === key)
+							? kept.value[key]
+							: normalized[key],
+					);
 					changes.set(key, model.normalize(value, layout));
 				}
 			const ops: CoreOperation[] = [...changes].map(([key, value]) => ({
@@ -681,8 +674,7 @@ export function createRuntime(
 				value,
 			}));
 			model.commit(ops);
-			// ponytail: a second row, since the attributes address characters the
-			// first one creates. One row if a reader may never see the text bare.
+			// The attributes address character IDs allocated by the capture.
 			const marks: CoreOperation[] = [];
 			for (const { path, runs, deleted } of kept?.texts ?? []) {
 				let text: CoreNode | undefined = asItWas.has(path[0]!)
@@ -1175,7 +1167,7 @@ export function createRuntime(
 				},
 			}),
 		});
-		for (const key of ["id", "kind", "version", "generation"])
+		for (const key of managedFields)
 			if (Object.hasOwn(bindings, key))
 				throw new TypeError(`${key} cannot be materialized`);
 		pulse = bindPulse(pulse, bindings);

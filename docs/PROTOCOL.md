@@ -424,9 +424,13 @@ kind:uint = 7 | 8, target:string, field:fieldRef, …
 newest last-value row it has received, and it may drop any write it knows is
 replaced: an older write of the same actor to the same register, or a write
 whose `(lamport, sid)` is smaller than that of another write it holds to the
-register. The in-memory journal keeps the greatest `(lamport, sid)` only. A
-store keeps each actor's newest write and never compares actors: every replica
-picks the winner when it applies the rows. The sequence numbers of a dropped
+register. The in-memory journal keeps the greatest `(lamport, sid)` within
+each migration schema. It keeps different schemas separate because legacy
+last-value rows may belong to different field epochs. Pulsify 21 uses regular
+writes for a root field once its epoch advances, even for scalar assignments
+and deletions. A store keeps each actor's newest write and never compares
+actors. Every replica picks the winner when it applies the rows.
+The sequence numbers of a dropped
 write hold nothing. When it serves rows, a holder still covers each actor's
 sequence without holes from the receiver's frontier to its own: a row's
 `span` grows over the dropped writes that follow it. Where no row precedes
@@ -532,8 +536,8 @@ Every replica builds the root itself, from the rows of its journal below
   schema of that version. A replica that knows later versions then migrates
   it like any document it loads.
 - **Fields.** Only what the schema of that version declares is built: a
-  stored object keeps the fields a migration retired, and a restore leaves
-  them out, with the texts they held.
+  restore omits any retired root fields still in storage, including the
+  texts they held.
 - **Attributes.** Each character takes the attributes its source carried
   (`null` and absent ones aside), with the stamp of the restore. Stamps are
   what decides between the structural anchors that name one editor node, so
@@ -691,38 +695,50 @@ preflight validates affected values and graph references without cloning the
 whole document for ordinary edits. Schema field order, float32 normalization,
 constant, frozen and rich-text annotations must agree on all replicas.
 
-A definition's schema registry retains the layout for each stored migration
-version. Patches identify the layout they use, so a latest client can decode
-old rows before running its deterministic migration chain. Migrations receive
-detached input and emit collaborative changes. Existing constants cannot be
-changed by a migration; converting a mutable field to a constant captures its
-value in history, rather than merely relabeling its old editable node.
-Keeping a field while removing its constant annotation is rejected before a
-migration commits. A field omitted by a new schema may remain as immutable
-legacy data; its old value is not made mutable by omitting it from the schema.
-Materializers and migrator functions remain local code and are never sent to
-the relay.
+### Schema migrations
 
-Two things cannot be changed on a value in place: what is locked (`constant`,
-`frozen`), and whether a sequence is an array or a tuple. The *epoch* of a root
-field at a schema version counts the migrations, up to that version, that
-changed where the locks and the tuples are under that field. A migration that
-changes a lock or an array/tuple shape under a root field rewrites that field
-in its migration row, as a new value built with the new schema, and a root
-field is won by epoch, then by stamp: the epoch of a write is that of its
-author's schema version, which its row names, and states are joined by the
-same rule with the schema version of their header. So a locked field holds the
-value of one row, the same on every replica whatever the order of arrival, and
-a tuple is a node that nobody could reorder. A write of an older version under
-such a field, concurrent with the migration or later, is accepted and has no
-visible effect; of two concurrent migrations, each rewrites the field and one
-wins. Constants are checked in the layout of the author, like every other
-check. *Limit*: a migration row written by Pulsify 20 did not rewrite a field
-whose value it left unchanged (an array made a tuple, a lock on an absent or
-empty value); such a document keeps the order dependence Pulsify 20 had there,
-and a later write of the whole field by an older version is dropped by the
-replicas already migrated but kept by one that replays it before the migration
-row. Storing the epoch with each root field would settle it, and is not done.
+Each row names its author's layout. The definition retains every published
+schema and runs the migration callbacks locally on detached values. Even when
+skipping versions, the reader validates and normalizes the result of each step
+before passing it to the next callback. A callback returns the fields it wants
+to replace. Pulsify manages `id`, `kind`, `version` and `generation` on every
+root, including a record. They never participate as application keys.
+
+A root field keeps its CRDT identities across a step if the callback leaves it
+alone and the new layout **widens** the old one. This is a structural check,
+independent of which values happen to be present.
+
+- Existing members, elements, tuple positions and variants must widen
+  recursively. Objects can gain optional members. A required value can become
+  optional. Tagged unions can gain tags and untagged unions can append
+  alternatives. Field order and history annotations do not affect widening.
+- Kinds, literal values, map key types, tuple length, text and counter roles,
+  tree roles, discriminants and locks must agree. For example, dropping a
+  nested member, changing a number to a counter, or freezing or thawing a
+  subtree requires a rebuild. A migration cannot remove a constant lock from
+  a retained value. A frozen value can be replaced as a whole.
+- Each record key uses the record's element layout. A tagged root uses its
+  creation variant. A retired root field keeps its last layout and epoch for
+  comparison if it returns. A nested member removed in a rebuild disappears.
+
+A field's *epoch* counts non-widening transitions in its schema chain. When
+the epoch changes, the migration captures the whole root field in the new
+layout, even if its value is unchanged. Rows and states compare epochs first,
+then stamps within an epoch. A concurrent migration can win the entire field.
+**Concurrent edits by older versions anywhere under that field are lost**,
+even on a sibling of the changed member. Other root fields are unaffected.
+When a rebuild preserves rich text, a following row restores attributes and
+deletions using the new character IDs. A reader between the two rows can see
+the intermediate text.
+
+**Pulsify 20 compatibility.** Pulsify 21 reads history written by Pulsify 20.
+Convergence is guaranteed only if no Pulsify 20 client writes after a schema
+migration. Pulsify 20 could advance the version without capturing unchanged
+fields. A version-only row can retain a compatible declared value without
+giving it a new write stamp. An unstamped value still belongs to the creation
+schema when a later step retires it. Subsequent 20 edits can depend on old
+identities that a rebuild replaces, and old rows lack allocation declarations.
+Upgrade every client before migrating. Pulsify 21 also changes the transport.
 
 Published migration chains are append-only: once a step has been used, never
 replace, remove or reorder it, or change its historical schema or transformation.
@@ -1080,9 +1096,9 @@ stateSection:bytes         // actor table + root metadata + node tree (sentinel-
   actor keys), arrays and text (entries, moves, tombstones as ID runs without
   deleted content, rich-text marks including deleted structural anchors), and
   optional creation `wireLayout` provenance when an object's creation layout
-  differs from its current migrated layout. The creation layout only decodes
-  numeric field slots. Partial states omit unchanged subtrees and covered
-  tombstones.
+  differs from its current migrated layout. The creation layout identifies
+  the original variant and decodes numeric field slots. Partial states omit
+  unchanged subtrees and covered tombstones.
 - **Typing**: a row is typed by its author's schema at its target's place, and
   what it builds is retyped as a migration retypes. The place is the chain of
   parent keys from the root to the target, which never changes and which a
@@ -1092,19 +1108,15 @@ stateSection:bytes         // actor table + root metadata + node tree (sentinel-
   replica that holds its target. Validation checks (tuple cardinality, plain
   text, map keys, constants) use that layout too. What a state of another
   schema version brings is retyped the same way when it is joined. A union
-  keeps the variant a node was built with: the row that builds a node picks
-  the variant from the value it writes, and the variant is then carried from
-  one schema to another by its position, through optionals: the tag of a
-  tagged union, and in an untagged union the rank among the variants of the
-  same kind. The value is read again only where the other schema has no such
-  position. A state carries the layout of each node, so a cold replica holds
-  the same variant. So the variants of one kind keep their order in an
-  untagged union across versions: reordering them, or inserting one before
-  another of its kind, would give existing nodes another variant.
+  uses its tag or, for compatible untagged layouts, its absolute
+  alternative index through optional wrappers. This preserves the variant
+  even if edits have emptied a container. Across incompatible layouts the
+  reader resolves the value again. State carries each node's layout.
 - **Cold load and join**: receivers construct `CoreNode`s directly without
   replaying superseded plain edits and merge concurrent states by node and
-  entry identity (registers keep the greater stamp; sequences take the union of
-  entries, tombstones and moves).
+  entry identity. Root fields compare epochs before stamps. Other registers
+  keep the greater stamp. Sequences take the union of entries, tombstones and
+  moves.
 - **Causal base**: a partial state whose `baseVV` the receiver does not cover
   is rejected with `HISTORY_UNAVAILABLE` (there is no pending state queue).
   Pending rows covered by an incoming state are validated via `CoreModel.validate`
@@ -1114,9 +1126,10 @@ stateSection:bytes         // actor table + root metadata + node tree (sentinel-
   operations on dead targets advance the Lamport clock without visible effect,
   and keep the serials they would have allocated, so that the later operations
   of their transaction get the IDs their author gave them. Without the target,
-  a replica counts the serials from the operation alone (a value's untyped
-  nodes); where the target's layout changes that count (a counter creates a
-  node, a frozen or literal value none) and a later operation of the
+  a replica uses a typed value's encoded layout when available in a legacy
+  row, otherwise it counts untyped nodes. Where the target's layout changes
+  the untyped count (a counter creates a node, a frozen or literal value
+  none) and a later operation of the
   transaction allocates, the author declares the actual count with a kind 14
   right after the operation, at most `2^32`. Rows that need no declaration keep
   their bytes. On a live target, a declared count that differs from the
@@ -1130,7 +1143,10 @@ stateSection:bytes         // actor table + root metadata + node tree (sentinel-
   migrations, restores, and conservatively unknown/dead targets). The layout
   of a target is its author's, found as for typing; when the target is unknown
   or dead, or has no layout in the schema of an author on another version, the
-  row is kept. History-section rows are checked for
+  row is kept, except for replaceable last-value writes. The reader also
+  keeps available prerequisites for fields the latest schema makes versioned.
+  This cannot recover previously compacted rows or guarantee a past before
+  versioning began. History-section rows are checked for
   their framing on load, and validated like any row when a checkout, a
   `snapshotPulse({ at })` or a rebuild replays them. If the sender
   has versioned-history holes (for example after envelope 3 condensation),

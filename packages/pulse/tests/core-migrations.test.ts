@@ -991,7 +991,11 @@ describe("versioned typed document migrations", () => {
 
 test("skipped steps validate and normalize before the next callback", () => {
 	const v1 = definePulse("Rounded", object({ n: "float64" }));
-	const source = createPulse(v1.materialize(), { n: 1.123456789 }, options(65536));
+	const source = createPulse(
+		v1.materialize(),
+		{ n: 1.123456789 },
+		options(65536),
+	);
 	for (const invalid of [false, true]) {
 		let seen: number | undefined;
 		const latest = v1

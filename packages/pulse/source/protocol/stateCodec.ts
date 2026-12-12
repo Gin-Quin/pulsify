@@ -168,10 +168,12 @@ function writesHistory(
 			// The key is its author's: the latest schema may spell keys otherwise.
 			const key = model.fieldKey(t, op.field, latest ? t.layout : l);
 			const managed = !t.parent && managedFields.has(key);
-			if (managed && key === "version" && modelHasAnyHistory(model))
-				return true;
+			if (managed) {
+				if (key === "version" && modelHasAnyHistory(model)) return true;
+				continue;
+			}
 			if (l?.counter && l.versioned) return true;
-			const f = managed ? undefined : l?.fieldsByKey.get(key);
+			const f = l?.fieldsByKey.get(key);
 			const fl = f?.layout ?? (isKeyed(l) ? l.element : undefined);
 			if (
 				f?.richText ||

@@ -384,13 +384,18 @@ export class CoreModel {
 	 * How far a write of a root field, made in a schema version, is ahead of
 	 * this replica: a root field is won by its epoch, then by its stamp.
 	 */
-	ahead(node: CoreNode, key: string, version: number): number {
+	ahead(
+		node: CoreNode,
+		key: string,
+		version: number,
+		prior = this.rootSchemaVersion,
+	): number {
 		// A write of the replica's own version, the common one, is level with it.
-		return version !== this.rootSchemaVersion &&
+		return version !== prior &&
 			node === this.root &&
 			this.maxVersion > 1 &&
 			!managedFields.has(key)
-			? this.epoch(key, version) - this.epoch(key, this.rootSchemaVersion)
+			? this.epoch(key, version) - this.epoch(key, prior)
 			: 0;
 	}
 	private schemaAtVersion(version: number): CompiledPulseSchema | undefined {
@@ -470,6 +475,7 @@ export class CoreModel {
 	retypeRoot(version: number, writes: ReadonlySet<string>): void {
 		const { root } = this;
 		if (!root) return;
+		const creation = this.layoutRef(root.wireLayout)[0];
 		const from = this.schemaAtVersion(this.rootSchemaVersion)?.root;
 		const to = this.schemaAtVersion(version)?.root;
 		// A new epoch replaces the entire key set of a record. In a fixed
@@ -480,7 +486,11 @@ export class CoreModel {
 			...Object.keys(root.data),
 			...root.stamps.keys(),
 		])) {
-			if (writes.has(key) || this.ahead(root, key, version) <= 0) continue;
+			if (writes.has(key)) continue;
+			// An unstamped value belongs to the creation row, even if a
+			// version-only bump kept it visible until this step retired it.
+			const prior = root.stamps.has(key) ? this.rootSchemaVersion : creation;
+			if (this.ahead(root, key, version, prior) <= 0) continue;
 			// A 20 bump retained this slot, but no write of the new epoch
 			// owns it. A real capture must win even over a later old stamp.
 			root.stamps.delete(key);
@@ -1271,7 +1281,7 @@ export class CoreModel {
 						}
 						for (const entry of attributeEntries(op)) reference(entry);
 					}
-					serial += op.serials ?? this.deadSerials(op, stamp);
+					serial += op.serials ?? this.deadSerials(op, stamp, patchSchema);
 					deadBatchTxs.add(`${patch.sid}:${patch.clock}`);
 					continue;
 				}
@@ -2028,10 +2038,35 @@ export class CoreModel {
 			if (!node) {
 				if (this.isDead(op.target)) {
 					this.deadTxs.add(`${patch.sid}:${patch.clock}`);
-					serial += op.serials ?? this.deadSerials(op, stamp);
+					serial += op.serials ?? this.deadSerials(op, stamp, patchSchema);
 					continue;
 				}
 				throw new PulseError("INVALID_MESSAGE", "Unknown operation target");
+			}
+			// A 20 bump could keep the very same nodes under a rebuilt
+			// field. They are still addressable, but older edits no longer
+			// affect the field. Consume any builds staged by validation.
+			if (patchVersion < this.rootSchemaVersion && node.parent) {
+				let field = node;
+				while (field.parent?.parent) field = field.parent;
+				const key = field.parentKey!;
+				if (
+					field.parent === this.root &&
+					this.root?.child(key) === field &&
+					this.ahead(this.root, key, patchVersion) < 0
+				) {
+					const count =
+						op.kind === 3
+							? op.values.length
+							: Number(op.kind === 1 || op.kind === 4);
+					builtIndex += count;
+					const last = count ? planned?.[builtIndex - 1] : undefined;
+					serial =
+						last?.serialEnd ??
+						serial + (op.serials ?? this.deadSerials(op, stamp, patchSchema));
+					this.deadTxs.add(`${patch.sid}:${patch.clock}`);
+					continue;
+				}
 			}
 			if (op.kind === 1 || op.kind === 2) {
 				const operationLayout = this.authorLayout(node, patchSchema);
@@ -2066,6 +2101,34 @@ export class CoreModel {
 						: ahead > 0 ||
 							(!ahead &&
 								newer(stamp, node.stamps.get(key) ?? node.initialStamp));
+				// A version-only 20 row can only relabel a value that still
+				// fits. If a concurrent edit broke that assumption, leave the
+				// old version for the ordinary local migration to capture.
+				if (
+					write &&
+					single &&
+					node === this.root &&
+					key === "version" &&
+					patchVersion > this.rootSchemaVersion
+				) {
+					try {
+						if (
+							operationLayout?.fields.some(
+								({ key, layout }) =>
+									this.ahead(node, key, patchVersion) > 0 &&
+									!canRelabel(
+										node.child(key),
+										layout.assert(node.data[key]),
+										layout,
+									),
+							)
+						)
+							continue;
+					} catch (error) {
+						if (error instanceof TypeError) continue;
+						throw error;
+					}
+				}
 				if (write) {
 					const hadKey = recorder ? Object.hasOwn(node.data, key) : false;
 					const prevValue = recorder ? node.data[key] : undefined;
@@ -2422,11 +2485,23 @@ export class CoreModel {
 	 * value whose nodes only a typed layout makes counts as untyped, unless
 	 * its author declared them. A last-value write makes no node.
 	 */
-	private deadSerials(op: CoreOperation, stamp: Stamp): number {
+	private deadSerials(
+		op: CoreOperation,
+		stamp: Stamp,
+		schema?: CompiledPulseSchema,
+	): number {
 		let n = 0;
 		const id = () => String(n++);
-		const count = (value: PreparedValue) =>
-			this.build(value, id, stamp, undefined, new Map());
+		// Before kind 14, typed values already named their layout on the
+		// wire. Use it for replay only. Authors still declare the difference
+		// from an untyped count, so their row bytes stay unchanged.
+		const count = (value: PreparedValue) => {
+			const layout =
+				value.layoutId === undefined
+					? undefined
+					: schema?.layouts[value.layoutId];
+			this.build(value, id, stamp, layout, new Map());
+		};
 		if (op.kind === 1 && op.last) return 0;
 		if (op.kind === 1 || op.kind === 4) count(op.value);
 		else if (op.kind === 3)
@@ -2449,8 +2524,12 @@ export class CoreModel {
 		schema: CompiledPulseSchema | undefined,
 	): PulseLayout | undefined {
 		if (!schema) return undefined;
-		const { layout } = node;
+		const { layout, wireLayout } = node;
 		if (layout && schema.layouts[layout.id] === layout) return layout;
+		// A 20 bump may have reinterpreted an empty union value. Its
+		// creation schema still knows the author's original variant.
+		if (wireLayout && schema.layouts[wireLayout.id] === wireLayout)
+			return wireLayout;
 		// The variant it has in the schema of its layout, in the author's schema.
 		const own = layout && this.schemaAtVersion(this.layoutRef(layout)[0]);
 		return sameVariant(
@@ -3146,6 +3225,26 @@ type BuiltValue = {
 	nodes: Map<string, CoreNode>;
 	serialEnd: number;
 };
+/** A 20 bump has no operation to create missing text or counter nodes. */
+function canRelabel(
+	node: CoreNode | undefined,
+	value: any,
+	layout: PulseLayout | undefined,
+): boolean {
+	const to = resolveLayout(layout, value);
+	if (!to || value === undefined || to.frozen || to.constant) return true;
+	if (to.counter) return !!node?.layout?.counter;
+	if (to.richText) return node?.kind === "text";
+	if (!node) return true;
+	if (node.kind === "text" || node.layout?.counter) return false;
+	if (node.kind === "object")
+		return Object.keys(value).every((key) =>
+			canRelabel(node.child(key), value[key], childLayout(node, key, to)),
+		);
+	return node.visible.every((entry, i) =>
+		canRelabel(entry.child, entry.value, to.elements?.[i] ?? to.element),
+	);
+}
 /** The layout of a node's child, in a layout of that node. */
 function childLayout(
 	node: CoreNode,
@@ -3180,6 +3279,10 @@ function sameVariant(
 		if (to?.kind === "optional") to = to.value;
 		if (!from || !to || from.kind !== to.kind) return;
 		if (from === layout) return to;
+		// Only a widening preserves indices, in either reading direction.
+		// A 20 migration could leave a node in an incompatible union.
+		if (from.kind === "untaggedUnion" && !widens(from, to) && !widens(to, from))
+			return;
 		const pairs =
 			from.kind === "union"
 				? [...from.variants!].map(([tag, v]) => [v, to.variants?.get(tag)])
@@ -3297,7 +3400,7 @@ function ownDecoded(layout: PulseLayout | undefined, value: unknown): unknown {
 	return binary ? prepareValue(value).value : value;
 }
 
-function withoutMetadata(
+export function withoutMetadata(
 	value: Record<string, unknown>,
 ): Record<string, unknown> {
 	const data = { ...value };

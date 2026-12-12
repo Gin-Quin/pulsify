@@ -7,6 +7,7 @@ import type { PlainText } from "../core/plainText.js";
 import type { Counter } from "../core/counter.js";
 import type { Tree } from "../core/tree.js";
 import { TreeSymbol, type TreeData } from "../core/treeSchema.js";
+import { managedFields } from "../core/model.js";
 import { containsMap, type PulseLayout } from "../core/schema.js";
 import type { Pulsify } from "../utilities/pulsify.js";
 import { type PulseMeta, PulseMetaSymbol } from "./PulseMeta.js";
@@ -124,8 +125,7 @@ function snapshotFieldCount(layout: PulseLayout): number {
 	let count = snapshotFieldCounts.get(layout);
 	if (count === undefined) {
 		count = layout.fields.length;
-		for (const key of ["id", "kind", "version", "generation"])
-			if (!layout.fieldsByKey.has(key)) count++;
+		for (const key of managedFields) if (!layout.fieldsByKey.has(key)) count++;
 		snapshotFieldCounts.set(layout, count);
 	}
 	return count;
@@ -171,9 +171,7 @@ export function snapshotPulse<P extends Pulse<any>>(
 			return Object.fromEntries(
 				Object.entries(data).map(([key, value]) => [
 					key,
-					["id", "kind", "version", "generation"].includes(key)
-						? value
-						: element.snapshot(value),
+					managedFields.has(key) ? value : element.snapshot(value),
 				]),
 			) as PulseSnapshot<P>;
 		return structuredClone(data) as PulseSnapshot<P>;

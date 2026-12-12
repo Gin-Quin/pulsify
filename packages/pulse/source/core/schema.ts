@@ -1576,25 +1576,12 @@ function shallowSource(layout: PulseLayout): string {
 	}
 }
 
-/** Codec 3 renamed string-keyed maps to records; identities keep the old name. */
-/** What a layout is, apart from what it holds. */
-const shape = (layout: PulseLayout): string => {
+function literalValue(layout: PulseLayout) {
 	const schema = resolveSchema(layout.schema);
-	return [
-		layout.kind,
-		layout.key?.kind,
-		layout.constant,
-		layout.frozen,
-		layout.richText,
-		layout.plainText,
-		layout.counter,
-		layout.treeRole,
-		layout.tagName,
-		typeof schema === "object" && schema._type === "literal"
-			? typeof schema.value + String(schema.value)
-			: "",
-	].join();
-};
+	return typeof schema === "object" && schema._type === "literal"
+		? schema.value
+		: undefined;
+}
 /**
  * The rule of a migration: a field is retyped in place only when its new
  * layout accepts every value of the old one, place for place. An object gains
@@ -1613,7 +1600,16 @@ export function widens(
 	seen.set(from, to);
 	const { elements = [], variants = [] } = from;
 	return (
-		shape(from) === shape(to) &&
+		from.kind === to.kind &&
+		from.key?.kind === to.key?.kind &&
+		from.constant === to.constant &&
+		from.frozen === to.frozen &&
+		from.richText === to.richText &&
+		from.plainText === to.plainText &&
+		from.counter === to.counter &&
+		from.treeRole === to.treeRole &&
+		from.tagName === to.tagName &&
+		(from.kind !== "literal" || literalValue(from) === literalValue(to)) &&
 		(from.kind !== "tuple" || elements.length === to.elements?.length) &&
 		to.fields.every(
 			(field) =>
@@ -1667,6 +1663,7 @@ export function unlocked(
 	}
 	return;
 }
+/** Codec 3 renamed string-keyed maps to records; identities keep the old name. */
 const fingerprintKind = (layout: PulseLayout): string =>
 	layout.kind === "record"
 		? "map"

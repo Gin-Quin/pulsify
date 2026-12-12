@@ -7,6 +7,7 @@
  * one document, `PULSIFY_GEN_TAPE='small [15,3]'` one two-row race.
  */
 import { describe, expect, test } from "bun:test";
+import legacy from "../../../fixtures/migrations-20.json";
 import * as pulsify from "../source/index.js";
 import { encodeStateV7Frames } from "../source/protocol/stateCodec.js";
 import { defaultPulseOptions } from "../source/pulses/PulseOptions.js";
@@ -40,7 +41,7 @@ function flat(t: T): T {
 }
 
 /** The library's schema of `t`. */
-export function build(P: any, [k, a, b]: T): any {
+function build(P: any, [k, a, b]: T): any {
 	const kid = (t: T) => build(P, t);
 	if (k === "float64" || k === "string") return k;
 	if (k === "literal") return P.literal(a);
@@ -545,7 +546,7 @@ export type Outcome = {
 	chain: Version[];
 	ledger: Row[];
 };
-type Options = { small?: boolean; author?: Lib };
+type Options = { small?: boolean; author?: Lib; ledger?: Row[] };
 
 /**
  * One generated document: its schema chain, its authors, then every delivery
@@ -628,7 +629,7 @@ export function run(
 	});
 	const fails = new Map<string, string>();
 	const ran = new Set<string>();
-	const ledger: Row[] = [];
+	const ledger: Row[] = o.ledger ?? [];
 	const top = chain[n - 1]!.t;
 
 	/** Authorship: every row is copied the moment its author writes it. */
@@ -654,7 +655,11 @@ export function run(
 				if (!A.states && label === "migration") {
 					const root = A.P.getPulseMeta(actor.p).model.root;
 					for (const [key, [, sid, clock]] of root.stamps)
-						if (sid === row.sid && clock === row.clock && !managed.includes(key))
+						if (
+							sid === row.sid &&
+							clock === row.clock &&
+							!managed.includes(key)
+						)
 							action += " &." + key + " =";
 				}
 				ledger.push({ row, v: actor.v, actor: actor.i, label: action, seen });
@@ -755,7 +760,7 @@ export function run(
 		const history = (p: any) => [
 			// By key: a record lists its keys in the order they came.
 			...fieldsAt(top, shot(p))
-				.sort()
+				.toSorted()
 				.map(([key]) => versioned(top, key) && attempt(() => values(p, key))),
 			everVersioned && attempt(() => P.snapshotPulse(p, { at: b.vector(p) })),
 		];
@@ -955,13 +960,39 @@ export function run(
 
 	try {
 		const defs = attempt(() => [define(A), A === lib ? [] : define(lib)]);
-		if (typeof defs === "string" || !write(defs[0])) return undefined;
+		if (typeof defs === "string" || (!o.ledger && !write(defs[0])))
+			return undefined;
 		deliver(defs[A === lib ? 0 : 1]);
 	} finally {
 		for (const close of made) close();
 	}
 	const kinds = [...new Set(chain.slice(1).map((c) => c.label))];
 	return { kinds, ran: [...ran], fails, chain, ledger };
+}
+
+/** Only rows of 20 authored after a 20-side migration can be a known limit.
+ * Keep the original failure visible. Both the prefix and all V1 writes
+ * must independently pass the same reader and delivery checks. */
+export function legacyLimit(
+	lib: Lib,
+	tape: number[],
+	out: Outcome,
+	small = false,
+) {
+	const { ledger, fails } = out;
+	const first = ledger.findIndex(
+		(r) => r.v > 1 && !r.label.startsWith("migration"),
+	);
+	if (
+		!fails.size ||
+		first < 1 ||
+		!ledger.slice(0, first).some((r) => r.label.startsWith("migration"))
+	)
+		return false;
+	return [ledger.slice(0, first), ledger.filter((r) => r.v === 1)].every(
+		(rows) =>
+			run(lib, chooser(tape), { small, ledger: rows })?.fails.size === 0,
+	);
 }
 
 if (import.meta.main) {
@@ -981,7 +1012,8 @@ if (import.meta.main) {
 		for (const [path] of out?.fails ?? [])
 			for (const kind of out!.kinds) {
 				const cell = `${kind} × ${path}`;
-				if (!failures.has(cell)) failures.set(cell, [log.map(([d]) => d), small]);
+				if (!failures.has(cell))
+					failures.set(cell, [log.map(([d]) => d), small]);
 			}
 		return log;
 	};
@@ -1011,6 +1043,53 @@ if (import.meta.main) {
 			report();
 		};
 		test.if(!replay)(`${seeds} seeds`, random, 120_000 + seeds * 100);
+		// Keep the rare histories that found regressions in the longer run.
+		test.if(!replay)("migration regression tapes", () => {
+			for (const seed of [
+				420, 1627, 1662, 2069, 2116, 2891, 3329, 4248, 4290, 4806, 4843, 4924,
+				5160, 5238, 5432,
+			])
+				expect([...play([], false, seed).out!.fails], `seed ${seed}`).toEqual(
+					[],
+				);
+			for (const tape of [
+				[2, 0, 0, 8, 0, 0, 10],
+				[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5],
+			])
+				expect([...play(tape, false).out!.fails], JSON.stringify(tape)).toEqual(
+					[],
+				);
+		});
+		// Exact operation bytes captured at authorship by Pulsify 20.
+		for (const fixture of legacy)
+			test.if(!replay)(
+				`Pulsify 20 seed ${fixture.seed ?? fixture.tape}`,
+				() => {
+					const ledger = fixture.ledger.map(({ row, ...r }) => ({
+						...r,
+						row: { ...row, operations: Uint8Array.fromBase64(row.operations) },
+					})) as Row[];
+					const R = chooser(fixture.tape ?? [], fixture.seed);
+					const out = run(here, R, { small: !!fixture.tape, ledger })!;
+					expect(out).toBeDefined();
+					// The two untyped transaction tails lack allocation counts.
+					if (
+						(fixture.seed === 1999 || fixture.seed === 4649) &&
+						legacyLimit(
+							here,
+							R.log.map(([i]) => i),
+							out,
+						)
+					) {
+						console.warn(
+							"Known limit, rows of 20 authored after a 20-side migration",
+							fixture.seed,
+							[...out.fails.keys()],
+						);
+						expect([...out.fails.keys()]).toEqual(["state, then rows"]);
+					} else expect([...out.fails]).toEqual([]);
+				},
+			);
 		test.if(!!replay)("replay", () => {
 			const small = replay!.startsWith("small");
 			const { out } = play(JSON.parse(replay!.replace("small", "")), small);

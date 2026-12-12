@@ -837,7 +837,9 @@ export class PatchLog {
 		if (!last) return;
 		// A Pulsify 20 writer could mark a rebuilt register as last-value.
 		// Only within one schema does stamp order alone decide its winner.
-		const target = last.schema.startsWith("m") ? last.schema + last.target : last.target;
+		const target = last.schema.startsWith("m")
+			? last.schema + last.target
+			: last.target;
 		let fields = this.registers.get(target);
 		if (!fields) this.registers.set(target, (fields = new Map()));
 		const held = fields.get(last.field);

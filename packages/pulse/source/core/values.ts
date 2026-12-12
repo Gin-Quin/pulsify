@@ -8,6 +8,8 @@ export const CounterSymbol: unique symbol = Symbol("Counter");
 export const CounterSchemaSymbol: unique symbol = Symbol("CounterSchema");
 export const PulseRefSymbol: unique symbol = Symbol("PulseRef");
 export type PreparedValue = {
+	/** Author layout carried by a typed transaction, even if its target is gone. */
+	layoutId?: number;
 	value: unknown;
 	constants: string[][];
 	texts: string[][];

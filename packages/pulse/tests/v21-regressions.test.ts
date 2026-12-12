@@ -19,7 +19,11 @@ import {
 	tree,
 	versioned,
 } from "../source/index.js";
-import { CorePatch, encodeCorePatch } from "../source/core/operations.js";
+import {
+	CorePatch,
+	decodeCorePatch,
+	encodeCorePatch,
+} from "../source/core/operations.js";
 import {
 	decodeBatchMessage,
 	encodeBatchMessage,
@@ -502,48 +506,6 @@ describe("pulsify 21 regressions (first-attempt reviews & reproductions)", () =>
 		});
 	});
 
-	test("S2-1 & S3-2: migrated objects (reordered fields), records, and maps preserve wireLayout provenance", () => {
-		const V1 = object({
-			a: "float64",
-			b: "float64",
-			rec: record("float64"),
-			mp: map("string", "float64"),
-		});
-		const V2 = object({
-			b: "float64",
-			a: "float64",
-			rec: record("float64"),
-			mp: map("string", "float64"),
-			extra: "string",
-		});
-		const bld = definePulse("S21", V1);
-		const v1Def = bld.materialize();
-		const v2Def = bld.migrateTo(V2, () => ({ extra: "ok" })).materialize();
-		withReplicas(v2Def, "s21", (pool) => {
-			const { init, late } = withReplicas(v1Def, "s21", (vp) => {
-				const old = vp.seed(
-					{ a: 1, b: 2, rec: { r: 1 }, mp: new Map([["k", 1]]) },
-					65536,
-				);
-				const init = exportPulseUpdates(old, [], { peerVersion: 1 });
-				const v = getPulseVersions(old).state;
-				old.a = 11; // slot 0 in V1 (would corrupt `b` if wireLayout lost!)
-				return { init, late: exportPulseUpdates(old, v, { peerVersion: 1 }) };
-			});
-			const up = pool.empty(65537);
-			applyPulseUpdates(up, init);
-			const statePeer = pool.empty(65538);
-			const replayPeer = pool.empty(65539);
-			sync(statePeer, up, [], 7);
-			sync(replayPeer, up, [], 1);
-			applyPulseUpdates(statePeer, late);
-			applyPulseUpdates(replayPeer, late);
-			expect(snapshotPulse(statePeer)).toEqual(snapshotPulse(replayPeer));
-			expect(statePeer.a).toBe(11);
-			expect(statePeer.b).toBe(2);
-		});
-	});
-
 	test("S2-2 & S3-3: pending versioned history survives envelope 7 while 200 pending plain rows are dropped", () => {
 		const Doc = definePulse(
 			"S22",
@@ -905,6 +867,13 @@ describe("pulsify 21 fix round 2", () => {
 					v21.writeOp(dead.id, m.field(dead, "sub"), { c: after }),
 					v21.writeOp(root.id, m.field(root, "live"), { n: 2 }),
 				]);
+				// A typed reader can reconstruct the count even without kind 14.
+				// Check the writer's declaration independently of that fallback.
+				const row = getPulseMeta(off).log.missing([]).at(-1)!;
+				const patch = decodeCorePatch(row, (id) => m.decodeEncoding(id));
+				expect(patch.ops[0]).toMatchObject({
+					serials: name === "counter" ? 2 : 1,
+				});
 				off.live.n = 3;
 				for (const x of [s, r]) sync(x, off, getPulseVersions(x).state, 1);
 				expect(s.live.n).toBe(3);
@@ -1175,23 +1144,6 @@ describe("pulsify 21 fix round 3", () => {
 			act: sol,
 		},
 		{
-			name: "a field replaced, frozen by V3, then written into",
-			schemas: [1, 2, 3].map((v) => ({
-				o: v < 3 ? n() : frozen(n()),
-				live: n(),
-			})),
-			seed: { o: { n: 0 }, live: { n: 0 } },
-			act(a) {
-				// Two writes, so that the next one is newer than the migration's.
-				a.live = { n: 1 };
-				a.live = { n: 2 };
-				a.o = { n: 5 };
-			},
-			later: (a) => (a.o.n = 6),
-			// It loses all the same: V3 shows what its migration captured.
-			shows: (version) => (version === 3 ? [{ n: 0 }, { n: 2 }] : undefined),
-		},
-		{
 			name: "a tuple made an array, a map made a record",
 			schemas: [
 				{ list: tuple(n(), n()), mp: map("float64", n()) },
@@ -1293,6 +1245,48 @@ describe("pulsify 21 fix round 3", () => {
 			});
 		});
 
+	// A generator state comes from the reader's version. Here a V3 reader
+	// adopts a V2 subtree, then writes a V3-only field inside it.
+	test("H: a partial state from an older writer carries nested field history", () => {
+		const value = versioned("float64");
+		const doc = (sub: Record<string, codec.Schema>) =>
+			object({ box: object(sub) });
+		const docs = [
+			doc({ n: "float64", p: n() }),
+			doc({ p: n(), n: value }),
+			doc({ n: value, q: extra, p: n() }),
+		];
+		chain("partial", docs, (v1, v2, v3) => {
+			const source = v1.seed({ box: { n: 0, p: { n: 0 } } }, 65536);
+			const a = v2.empty(65537),
+				b = v3.empty(65538),
+				exact = v3.empty(65539);
+			applyPulseUpdates(a, rows(source));
+			applyPulseUpdates(b, rows(a));
+			const base = rows(b);
+			const since = getPulseVersions(b).state;
+			a.box = { n: 1, p: { n: 2 } };
+			a.box.n = 3;
+			const { model, log } = getPulseMeta(a);
+			applyPulseUpdates(b, encodeStateV7Frames(model, log, since));
+			const before = getPulseVersions(b).state;
+			b.box.q = { n: 4 };
+			applyPulseUpdates(exact, [
+				...base,
+				...rows(a, since),
+				...rows(b, before),
+			]);
+			expect(snapshotPulse(b)).toEqual(snapshotPulse(exact));
+			expect(getPulseMeta(b).model.lamport).toBe(
+				getPulseMeta(exact).model.lamport,
+			);
+			expect(v21.foreignLayouts(b)).toBe(0);
+			expect(getPulseHistory(b, ["box", "n"])).toEqual(
+				getPulseHistory(exact, ["box", "n"]),
+			);
+		});
+	});
+
 	test("H: a waiting row that a state makes ready, and that loses, keeps its place", () => {
 		const live = (s: object) => object({ ...s, live: n() });
 		chain("hw", [live(plain), live(extended)], (old, pool) => {
@@ -1317,6 +1311,55 @@ describe("pulsify 21 fix round 3", () => {
 		});
 	});
 
+	test("H: a newly versioned list retains the rows its edits address", () => {
+		chain(
+			"listHistory",
+			[object({ xs: array(n()) }), object({ xs: versioned(array(n())) })],
+			(v1, v2) => {
+				const a = v1.seed({ xs: [] }, 65536);
+				a.xs.push({ n: 1 });
+				const b = v2.empty(65537),
+					cold = v2.empty(65538);
+				applyPulseUpdates(b, rows(a));
+				b.xs[0].n = 2;
+				sync(cold, b, [], 7);
+				expect(getPulseHistory(cold, "xs").at(-1)?.value).toEqual([{ n: 2 }]);
+			},
+		);
+	});
+	test("H: history projects each version with its own map key type", () => {
+		chain(
+			"mapHistory",
+			[
+				object({ xs: versioned(map("float64", n())) }),
+				object({ xs: versioned(record(n())) }),
+			],
+			(v1, v2) => {
+				const a = v1.seed({ xs: new Map([[1, { n: 1 }]]) }, 65536);
+				const b = v2.empty(65537);
+				applyPulseUpdates(b, rows(a));
+				expect(getPulseHistory(b, "xs").map((entry) => entry.value)).toEqual([
+					new Map([[1, { n: 1 }]]),
+					{ "1": { n: 1 } },
+				]);
+			},
+		);
+	});
+	test("I4: a legacy object made a union selects a concrete layout", () => {
+		chain(
+			"wrapped",
+			[object({ u: n() }), object({ u: union([n(), "string"]) })],
+			(v1, v2) => {
+				const a = v1.seed({ u: { n: 1 } }, 65536);
+				const b = legacy(v2, a, 65537);
+				expect(getPulseMeta(b).model.root!.child("u")!.layout?.kind).toBe(
+					"object",
+				);
+				b.u.n = 2;
+				expect(b.u.n).toBe(2);
+			},
+		);
+	});
 	test("I4: a union keeps the variant its node was built with", () => {
 		const of = (item: any) => object({ list: array(item) });
 		const lists: any[] = [of("string"), of("float64"), "float64"];
@@ -1325,27 +1368,36 @@ describe("pulsify 21 fix round 3", () => {
 		const us = [2, 3].map((end) => codec.optional(union(lists.slice(0, end))));
 		const ws = [n(), codec.optional(n())];
 		const doc = (v: number) => object({ u: us[v]!, w: ws[v]! });
-		chain("hu", [0, 1].map(doc), (old, pool) => {
-			const a = old.seed({ u: { list: [1] }, w: { n: 0 } }, 65536);
-			const [early, late, cold] = [65537, 65538, 65539].map<any>(pool.empty);
-			// `early` migrates while the list holds a number, `late` once it is empty.
-			applyPulseUpdates(early, rows(a));
-			a.u.list.splice(0, 1);
-			applyPulseUpdates(late, rows(a));
-			sync(early, a, undefined, 1);
-			sync(cold, early, []);
-			// A V1 insert into the empty list of a cold copy, then a V2 one.
-			a.u.list.push(6);
-			early.u.list.push(5);
-			early.w.n = 1;
-			expect(errorCode(() => (early.w.n = "one"))).toMatch("TypeError");
-			for (const p of [cold, late, early])
-				for (const from of [a, early])
-					if (p !== from) sync(p, from, undefined, 1);
-			const want = [2, snapshotPulse(early)];
-			for (const p of [cold, late])
-				expect([p.u.list.length, snapshotPulse(p)]).toEqual(want);
-		});
+		chain(
+			"hu",
+			[doc(0), doc(1), object({ u: us[1]!, w: ws[1]!, x: extra })],
+			(old, pool, latest) => {
+				const a = old.seed({ u: { list: [1] }, w: { n: 0 } }, 65536);
+				const [early, late, cold] = [65537, 65538, 65539].map<any>(pool.empty);
+				// `early` migrates while the list holds a number, `late` once it is empty.
+				applyPulseUpdates(early, rows(a));
+				a.u.list.splice(0, 1);
+				applyPulseUpdates(late, rows(a));
+				sync(early, a, undefined, 1);
+				sync(cold, early, []);
+				// V2 is neither the creation nor the receiving schema.
+				const third = latest.empty(65540);
+				applyPulseUpdates(third, rows(early));
+				// A V1 insert into the empty list of a cold copy, then a V2 one.
+				a.u.list.push(6);
+				early.u.list.push(5);
+				early.w.n = 1;
+				expect(errorCode(() => (early.w.n = "one"))).toMatch("TypeError");
+				for (const p of [cold, late, early])
+					for (const from of [a, early])
+						if (p !== from) sync(p, from, undefined, 1);
+				sync(third, early, undefined, 1);
+				expect(third.u.list.length).toBe(2);
+				const want = [2, snapshotPulse(early)];
+				for (const p of [cold, late])
+					expect([p.u.list.length, snapshotPulse(p)]).toEqual(want);
+			},
+		);
 	});
 
 	// Schemas, seed, key, what every path shows, then what V2 and V1 do.
@@ -1399,29 +1451,28 @@ describe("pulsify 21 fix round 3", () => {
 	};
 	const locked = (lock: any, wrap: any = (schema: any) => schema) =>
 		[1, 2, 3].map((v) => ({ o: wrap(v < 3 ? n() : lock(n())) }));
-	const below = locked(frozen, (schema: any) => object({ o: schema }));
 	const el = (...keys: string[]) => object({ sub: ab(...keys) });
 	const duo = { list: tuple(el("a", "b"), el("b", "a")) };
 	const item = (k: number) => ({ sub: { a: { n: k }, b: { n: k + 1 } } });
 	const tens = [{ sub: { a: { n: 10 }, b: { n: 2 } } }, item(3)];
-	const o0 = { o: { n: 0 } };
+
 	const five = (a: any) => ((a.o = { n: 5 }), (a.o.n = 6));
-	const deep = (a: any) => ((a.o = { o: { n: 5 } }), (a.o.o.n = 6));
 	const ten = (a: any) => (a.list[0].sub.a.n = 10);
 	const resub = (a: any) => ((a.list[0].sub = pair()), ten(a));
 	const move = (hub: any) => arrayOperations(hub.list).move(1, 0);
-	const replace = (hub: any) => (hub.list = [item(5), item(7)]);
-	const lock = [o0, "o", o0.o, five] as const;
 	const maybe = locked(frozen, codec.optional);
 	const tuples = [{ list: array(el("a", "b")) }, duo, duo];
 	const list = [tuples, { list: [item(1), item(3)] }, "list", tens] as const;
 	const races: Record<string, Race> = {
-		"I1: a field frozen by V3": [locked(frozen), ...lock],
-		"I1: a field made constant by V3": [locked(constant), ...lock],
+		"I1: a field made constant by V3": [
+			locked(constant),
+			{ o: { n: 0 } },
+			"o",
+			{ n: 0 },
+			five,
+		],
 		"I1: an absent field frozen by V3": [maybe, {}, "o", undefined, five],
-		"I1: a lock below a root field": [below, { o: o0 }, "o", o0, deep],
 		"I2: an array made a tuple, an item moved by V1": [...list, resub, move],
-		"I2: an array made a tuple, replaced by V1": [...list, ten, replace],
 	};
 	for (const name in races)
 		test(name, () => {

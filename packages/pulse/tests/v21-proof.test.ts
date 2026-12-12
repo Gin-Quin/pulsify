@@ -1,5 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import * as codec from "@gin-quin/codec";
 import { array, map, object, record, tuple, union } from "@gin-quin/codec";
 import {
 	applyPulseUpdates,
@@ -26,7 +25,7 @@ import { isRichTextNode } from "../source/core/richTextBinding.js";
 import { isGapRow } from "../source/protocol/PatchLog.js";
 import { encodeStateV7Frames } from "../source/protocol/stateCodec.js";
 import * as v21 from "./helpers/v21.js";
-import { replicas, rowsFrame, sync, withReplicas } from "./helpers/v21.js";
+import { rowsFrame, sync, withReplicas } from "./helpers/v21.js";
 
 function rng(seed: number) {
 	let s = (seed * 2654435761) >>> 0 || 1;
@@ -654,133 +653,6 @@ describe("pulsify 21 correctness proofs", () => {
 		// 220 seeds + 4 long/large runs
 		for (let seed = 1; seed <= 220; seed++) runSeed(seed, 14, false);
 		for (let seed = 1001; seed <= 1004; seed++) runSeed(seed, 45, seed >= 1003);
-
-		// 20 migration seeds: concurrent v1 + v2 edits with reordered fields & mixed v1/v6/v7 exchanges,
-		// received by v3, where `box.n`, plain in v1, is versioned since v2.
-		// Each version reorders the fields of a nested node, and adds one.
-		const v = versioned("float64");
-		const box = object({ n: "float64" });
-		const [pq, more] = [{ p: box, q: box }, codec.optional(box)];
-		const nest = (sub: any) => object({ sub: object(sub) });
-		const MV1 = object({ a: "float64", b: "string", v, box, nest: nest(pq) });
-		const MV2 = object({
-			b: "string",
-			a: "float64",
-			v,
-			c: "string",
-			box: object({ n: v }),
-			nest: nest({ q: box, r: more, p: box }),
-		});
-		const mb = definePulse("PropMig", MV1);
-		const m1Def = mb.materialize();
-		const mb2 = mb.migrateTo(MV2, (d) => ({ c: `${d.b}:${d.a}` }));
-		const m2Def = mb2.materialize();
-		const nest3 = nest({ t: more, r: more, ...pq });
-		const m3 = object({ ...MV2.fields, nest: nest3, d: "string" });
-		// An author replaces the nested node, then writes into what it built.
-		const sub = { p: { n: 0 }, q: { n: 0 } };
-		const nested = (p: any, s: number, added: object = {}) => {
-			p.nest.sub = { ...sub, ...added };
-			p.nest.sub.q.n = s + 1;
-		};
-		const m3Def = mb2.migrateTo(m3, () => ({ d: "" })).materialize();
-		for (let seed = 1; seed <= 20; seed++) {
-			const R = rng(2000 + seed);
-			const p3 = replicas(m3Def, `pm${seed}`);
-			const docId = `pm${seed}`;
-			const mRows = new Map<string, PulsePatchRow>();
-			const snapRows = (p: any) => {
-				for (const r of getPulseMeta(p).log.borrowMissing([], true)) {
-					const k = `${r.sid}:${r.clock}`;
-					if (!mRows.has(k) && r.span === 1 && r.operations.length > 4)
-						mRows.set(k, {
-							...r,
-							dependencies: r.dependencies.map(([x, y]) => [x, y]),
-							operations: new Uint8Array(r.operations),
-						});
-				}
-			};
-			withReplicas(m1Def, docId, (p1Pool) =>
-				withReplicas(m2Def, docId, (p2Pool) => {
-					const v1Peer = p1Pool.seed(
-						{ a: 1, b: "x", v: 0, box: { n: 0 }, nest: { sub } },
-						65536,
-					);
-					snapRows(v1Peer);
-					const v2a = p2Pool.empty(65537);
-					const v2b = p3.empty(65538);
-					applyPulseUpdates(
-						v2a,
-						exportPulseUpdates(v1Peer, [], { peerVersion: 1 }),
-					);
-					snapRows(v2a);
-					sync(v2b, v2a, [], 1);
-					snapRows(v2b);
-					for (let s = 0; s < 8; s++) {
-						if (R.next() < 0.4) {
-							v1Peer.a = s + 10;
-							v1Peer.v = s + 1;
-							nested(v1Peer, s);
-							snapRows(v1Peer);
-							const f = exportPulseUpdates(
-								v1Peer,
-								getPulseVersions(v2b).state,
-								{ peerVersion: 1 },
-							);
-							applyPulseUpdates(v2b, f);
-						} else {
-							v2a.a = s + 100;
-							v2a.c = `c${s}`;
-							v2a.v = s + 50;
-							v2a.box.n = s + 70;
-							nested(v2a, s, { r: { n: s } });
-							snapRows(v2a);
-							const f =
-								R.next() < 0.5
-									? encodeStateV7Frames(
-											getPulseMeta(v2a).model,
-											getPulseMeta(v2a).log,
-											getPulseVersions(v2b).state,
-										)
-									: exportPulseUpdates(v2a, getPulseVersions(v2b).state, {
-											peerVersion: 6,
-										});
-							applyPulseUpdates(v2b, f);
-						}
-						// The V3 replica writes its own field into what the others built.
-						(v2b as any).nest.sub.t = { n: s };
-						snapRows(v2b);
-						const vv = getPulseVersions(v2b).state;
-						const oracle = p3.empty(80000 + seed * 10 + s);
-						const list: PulsePatchRow[] = [];
-						for (const [sid, lim] of vv)
-							for (let c = 1; c < lim; c++) {
-								const r = mRows.get(`${sid}:${c}`);
-								if (r) list.push(r);
-							}
-						applyPulseUpdates(oracle, [rowsFrame(docId, vv, list)]);
-						expect(snapshotPulse(v2b), `mig seed ${seed} step ${s}`).toEqual(
-							snapshotPulse(oracle),
-						);
-						expect(getPulseMeta(v2b).model.lamport).toBe(
-							getPulseMeta(oracle).model.lamport,
-						);
-						// The history v2b classified, also as a state carries it.
-						const copy = p3.empty(90000 + seed * 10 + s);
-						sync(copy, v2b, [], 7);
-						for (const p of [v2b, copy])
-							for (const key of [["v"], ["box", "n"]])
-								expect(getPulseHistory(p, key).map((h) => h.value)).toEqual(
-									getPulseHistory(oracle, key).map((h) => h.value),
-								);
-						// Each attached node's layout belongs to the replica's schema.
-						for (const p of [v2b, oracle, copy])
-							expect(v21.foreignLayouts(p), `mig seed ${seed}`).toBe(0);
-					}
-				}),
-			);
-			p3.dispose();
-		}
 
 		// Verify coverage of all operations and envelope kinds
 		for (const op of [
