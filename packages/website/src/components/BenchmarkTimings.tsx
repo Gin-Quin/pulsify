@@ -23,7 +23,7 @@ const runtimes = Object.keys(env.runtimes);
 const byRuntime = (runtime: string) =>
 	crdt.results.filter((r) => r.runtime === runtime);
 const versions: Record<string, string> = {
-	pulsify: "Native hybrid v3",
+	pulsify: "21.0.0",
 	"json-joy": env.jsonJoy,
 	"yjs-v2": env.yjs!,
 	"yjs-v1": env.yjs!,

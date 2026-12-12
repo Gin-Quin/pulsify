@@ -45,7 +45,7 @@ export const articles: Article[] = [
 		description:
 			"Measured operation times, payload sizes, proxy overhead and where each engine wins. Reproducible benchmarks comparing Pulsify, json-joy, Yjs and Loro.",
 		date: "2026-11-30",
-		readingTime: "9 min read",
+		readingTime: "11 min read",
 		image: "/images/blog/crdt-benchmarks.png",
 		imageAlt:
 			"Abstract race of four translucent glowing crystal darts along parallel neon tracks, with a bright cyan and mint spearhead streaking far ahead",

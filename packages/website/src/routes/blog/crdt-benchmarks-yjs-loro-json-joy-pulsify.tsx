@@ -34,12 +34,18 @@ export default function CrdtBenchmarksComparison() {
 				scenarios where Pulsify loses.
 			</p>
 
+			<Note>
+				Updated on December 12, 2026 for Pulsify 21, which sends a document as
+				its current state by default and keeps exact history only where you ask
+				for it. Every table now comes from the Pulsify 21 run, and a new section
+				measures a document after a long collaborative session.
+			</Note>
 			<h2>Test setup and methodology</h2>
 			<p>
-				Every number below comes from our November 11, 2026 run, archived in the
-				repository. Since then, the{" "}
-				<a href="/benchmarks">live benchmarks page</a> has added Chrome Headless
-				and Node runs and new scenarios. The setup of this run:
+				Every number below comes from our December 12, 2026 run, archived in the
+				repository. The <a href="/benchmarks">live benchmarks page</a> shows the
+				same run in Chrome Headless, Node and Bun. This article quotes Bun. The
+				setup of this run:
 			</p>
 			<ul>
 				<li>
@@ -47,10 +53,10 @@ export default function CrdtBenchmarksComparison() {
 					Bun 1.4.4.
 				</li>
 				<li>
-					<strong>Versions:</strong> Pulsify native core (
-					<code>@gin-quin/codec</code> 2.1.1), <code>json-joy</code> 18.28.0,{" "}
-					<code>yjs</code> 13.6.33 (V2 primary, V1 also timed),{" "}
-					<code>loro-crdt</code> 1.17.1 (<code>wasm-nodejs</code>).
+					<strong>Versions:</strong> Pulsify 21 (<code>@gin-quin/codec</code>{" "}
+					3.0.0), <code>json-joy</code> 18.28.0, <code>yjs</code> 13.6.33 (V2
+					primary, V1 also timed), <code>loro-crdt</code> 1.17.1 (
+					<code>wasm-nodejs</code>).
 				</li>
 				<li>
 					<strong>Protocol:</strong> 5 warm-up samples followed by 25 measured
@@ -91,11 +97,11 @@ export default function CrdtBenchmarksComparison() {
 								<code>create/1000</code> (1,000 items)
 							</td>
 							<td>
-								<strong>271.56</strong>
+								<strong>246.42</strong>
 							</td>
-							<td>452.42</td>
-							<td>322.79</td>
-							<td>3,075.77</td>
+							<td>449.42</td>
+							<td>313.55</td>
+							<td>3,090.48</td>
 							<td>-</td>
 						</tr>
 						<tr>
@@ -103,47 +109,47 @@ export default function CrdtBenchmarksComparison() {
 								<code>create+encode/1000</code>
 							</td>
 							<td>
-								<strong>320.35</strong>
+								<strong>284.54</strong>
 							</td>
-							<td>717.69</td>
-							<td>495.75</td>
-							<td>4,761.21</td>
-							<td>551.92</td>
+							<td>690.89</td>
+							<td>462.63</td>
+							<td>4,685.22</td>
+							<td>486.98</td>
 						</tr>
 						<tr>
 							<td>
 								<code>export-first/1000</code>
 							</td>
 							<td>
-								<strong>69.63</strong>
+								<strong>34.03</strong>
 							</td>
-							<td>289.50</td>
-							<td>193.33</td>
-							<td>1,714.42</td>
-							<td>254.54</td>
+							<td>266.52</td>
+							<td>167.00</td>
+							<td>1,617.69</td>
+							<td>186.95</td>
 						</tr>
 						<tr>
 							<td>
 								<code>export-repeat/1000</code>
 							</td>
 							<td>
-								<strong>20.75</strong>
+								<strong>3.46</strong>
 							</td>
-							<td>274.33</td>
-							<td>177.08</td>
-							<td>74.67</td>
-							<td>236.67</td>
+							<td>242.88</td>
+							<td>146.23</td>
+							<td>39.28</td>
+							<td>182.48</td>
 						</tr>
 						<tr>
 							<td>
 								<code>mutate/history-0</code>
 							</td>
+							<td>0.22</td>
 							<td>
-								<strong>0.27</strong>
+								<strong>0.21</strong>
 							</td>
-							<td>0.38</td>
-							<td>1.12</td>
-							<td>1.31</td>
+							<td>0.77</td>
+							<td>1.16</td>
 							<td>-</td>
 						</tr>
 						<tr>
@@ -151,11 +157,11 @@ export default function CrdtBenchmarksComparison() {
 								<code>mutate/history-5000</code>
 							</td>
 							<td>
-								<strong>0.14</strong>
+								<strong>0.19</strong>
 							</td>
-							<td>0.27</td>
-							<td>0.88</td>
-							<td>1.25</td>
+							<td>0.22</td>
+							<td>0.76</td>
+							<td>1.19</td>
 							<td>-</td>
 						</tr>
 						<tr>
@@ -163,72 +169,72 @@ export default function CrdtBenchmarksComparison() {
 								<code>edit+encode/10</code>
 							</td>
 							<td>
-								<strong>1.33</strong>
+								<strong>0.80</strong>
 							</td>
-							<td>2.68</td>
-							<td>5.12</td>
-							<td>8.49</td>
-							<td>2.34</td>
+							<td>1.97</td>
+							<td>4.38</td>
+							<td>6.74</td>
+							<td>1.80</td>
 						</tr>
 						<tr>
 							<td>
 								<code>delta-roundtrip/10</code>
 							</td>
 							<td>
-								<strong>2.90</strong>
+								<strong>2.03</strong>
 							</td>
-							<td>4.36</td>
-							<td>7.90</td>
-							<td>15.61</td>
-							<td>4.07</td>
+							<td>3.00</td>
+							<td>6.31</td>
+							<td>13.49</td>
+							<td>3.13</td>
 						</tr>
 						<tr>
 							<td>
 								<code>delta-roundtrip/1000</code>
 							</td>
 							<td>
-								<strong>11.75</strong>
+								<strong>3.16</strong>
 							</td>
-							<td>154.09</td>
-							<td>28.80</td>
-							<td>46.76</td>
-							<td>21.84</td>
+							<td>107.82</td>
+							<td>16.01</td>
+							<td>23.11</td>
+							<td>12.42</td>
 						</tr>
 						<tr>
 							<td>
 								<code>initial-load+materialize/1000</code>
 							</td>
 							<td>
-								<strong>394.29</strong>
+								<strong>327.70</strong>
 							</td>
-							<td>671.81</td>
-							<td>520.94</td>
-							<td>1,653.40</td>
-							<td>622.81</td>
+							<td>635.80</td>
+							<td>526.81</td>
+							<td>1,652.21</td>
+							<td>619.96</td>
 						</tr>
 						<tr>
 							<td>
 								<code>offline-merge/100-per-peer</code>
 							</td>
-							<td>131.54</td>
-							<td>82.13</td>
-							<td>79.04</td>
-							<td>234.50</td>
+							<td>17.95</td>
+							<td>24.73</td>
+							<td>23.72</td>
+							<td>138.06</td>
 							<td>
-								<strong>65.17</strong>
+								<strong>16.32</strong>
 							</td>
 						</tr>
 						<tr>
 							<td>
 								<code>upstream-map-conflict/16-peers</code>
 							</td>
-							<td>70.71</td>
+							<td>34.96</td>
 							<td>
-								<strong>60.00</strong>
+								<strong>26.45</strong>
 							</td>
-							<td>96.67</td>
-							<td>394.92</td>
-							<td>83.58</td>
+							<td>51.79</td>
+							<td>302.61</td>
+							<td>40.35</td>
 						</tr>
 					</tbody>
 				</table>
@@ -282,13 +288,13 @@ export default function CrdtBenchmarksComparison() {
 							<td>
 								<code>edit+encode/10</code>
 							</td>
-							<td>24 B</td>
-							<td>59 B</td>
-							<td>33 B</td>
-							<td>87 B</td>
 							<td>
 								<strong>24 B</strong>
 							</td>
+							<td>59 B</td>
+							<td>33 B</td>
+							<td>87 B</td>
+							<td>24 B</td>
 						</tr>
 						<tr>
 							<td>
@@ -306,13 +312,13 @@ export default function CrdtBenchmarksComparison() {
 							<td>
 								<code>offline-merge/100-per-peer</code>
 							</td>
-							<td>176 B</td>
+							<td>
+								<strong>66 B</strong>
+							</td>
 							<td>139 B</td>
 							<td>97 B</td>
 							<td>1,624 B</td>
-							<td>
-								<strong>75 B</strong>
-							</td>
+							<td>75 B</td>
 						</tr>
 						<tr>
 							<td>
@@ -337,10 +343,155 @@ export default function CrdtBenchmarksComparison() {
 				numeric field slots rather than repeating string keys on every item.
 			</p>
 
+			<h2>After a long session: the aged document</h2>
+			<p>
+				Small scenarios flatter every engine. Real documents age: they collect
+				thousands of edits, peers go offline, and newcomers download whatever
+				the document has become. So the suite also replays one long session. 8
+				peers edit a 100-item document offline in 20 rounds of 50 edits each and
+				merge through a ninth peer after every round: 7,500 edits in total. One
+				peer leaves halfway and comes back at the end. Times are in{" "}
+				<strong>ms</strong>, sizes in bytes:
+			</p>
+			<div class={blog.tableWrap}>
+				<table>
+					<thead>
+						<tr>
+							<th>Engine</th>
+							<th>Bytes exchanged</th>
+							<th>Export</th>
+							<th>Session</th>
+							<th>Open</th>
+							<th>Catch up</th>
+						</tr>
+					</thead>
+					<tbody>
+						<tr>
+							<td>Pulsify</td>
+							<td>
+								<strong>615,855 B</strong>
+							</td>
+							<td>
+								<strong>18,591 B</strong>
+							</td>
+							<td>
+								<strong>56.7</strong>
+							</td>
+							<td>
+								<strong>0.60</strong>
+							</td>
+							<td>
+								<strong>0.90</strong>
+							</td>
+						</tr>
+						<tr>
+							<td>json-joy</td>
+							<td>1,837,175 B</td>
+							<td>24,551 B</td>
+							<td>137.4</td>
+							<td>0.96</td>
+							<td>2.40</td>
+						</tr>
+						<tr>
+							<td>Yjs V2</td>
+							<td>934,403 B</td>
+							<td>45,100 B</td>
+							<td>105.1</td>
+							<td>3.31</td>
+							<td>2.90</td>
+						</tr>
+						<tr>
+							<td>Loro WASM</td>
+							<td>958,164 B</td>
+							<td>120,980 B</td>
+							<td>327.7</td>
+							<td>1.39</td>
+							<td>7.26</td>
+						</tr>
+					</tbody>
+				</table>
+			</div>
+			<p>
+				This is where Pulsify 21 changed the most. A newcomer no longer replays
+				every edit: it receives the current state of the document, 18.6 KB here
+				against 383 KB with Pulsify 20, and opens it in 0.6 ms instead of 8.2
+				ms. Plain fields keep only their winning value, so the size of a
+				document follows its content, not its age.
+			</p>
+			<p>
+				History stays available where you ask for it. Wrap a field, or the whole
+				document, in <code>versioned()</code> and Pulsify keeps every edit in a
+				compact columnar history, so any past version can be rebuilt. On the
+				same session with full history in every engine (Yjs cannot rebuild an
+				arbitrary past version and is left out):
+			</p>
+			<div class={blog.tableWrap}>
+				<table>
+					<thead>
+						<tr>
+							<th>Engine</th>
+							<th>Bytes exchanged</th>
+							<th>Export</th>
+							<th>Session</th>
+							<th>Open</th>
+							<th>Catch up</th>
+							<th>Past version</th>
+						</tr>
+					</thead>
+					<tbody>
+						<tr>
+							<td>Pulsify</td>
+							<td>
+								<strong>853,038 B</strong>
+							</td>
+							<td>
+								<strong>119,432 B</strong>
+							</td>
+							<td>160.7</td>
+							<td>5.09</td>
+							<td>9.91</td>
+							<td>6.81</td>
+						</tr>
+						<tr>
+							<td>json-joy</td>
+							<td>1,571,362 B</td>
+							<td>248,394 B</td>
+							<td>
+								<strong>119.8</strong>
+							</td>
+							<td>6.75</td>
+							<td>
+								<strong>5.45</strong>
+							</td>
+							<td>
+								<strong>2.57</strong>
+							</td>
+						</tr>
+						<tr>
+							<td>Loro WASM</td>
+							<td>958,164 B</td>
+							<td>120,980 B</td>
+							<td>309.5</td>
+							<td>
+								<strong>1.39</strong>
+							</td>
+							<td>7.25</td>
+							<td>16.37</td>
+						</tr>
+					</tbody>
+				</table>
+			</div>
+			<p>
+				With full history, Pulsify sends the fewest bytes, but it is not the
+				fastest everywhere: json-joy rebuilds a past version and catches up
+				faster, and Loro opens its snapshot faster. In Chrome, Pulsify runs the
+				whole session fastest (203 ms against 244 ms for json-joy and 344 ms for
+				Loro).
+			</p>
 			<h2>Why a pure TypeScript engine beats WASM on JS workloads</h2>
 			<p>
 				It surprises many developers to see a pure JavaScript/TypeScript engine
-				outperform a Rust-compiled WASM CRDT (Loro) by 5×–15× on structured
+				outperform a Rust-compiled WASM CRDT (Loro) by 5× to 15× on structured
 				object mutations and document creation.
 			</p>
 			<p>
@@ -360,7 +511,7 @@ export default function CrdtBenchmarksComparison() {
 					<strong>Lazy binary encoding:</strong> Local edits retain compact
 					in-memory patches without serializing bytes until a connector or
 					export requests them. Repeated exports reuse cached patch bytes (
-					<code>20.75 µs</code> for 1,000 items).
+					<code>3.46 µs</code> for 1,000 items).
 				</li>
 				<li>
 					<strong>Compiled schemas and specialized copies:</strong>{" "}
@@ -387,26 +538,29 @@ export default function CrdtBenchmarksComparison() {
 				<li>
 					<strong>Two-peer offline merge:</strong> On{" "}
 					<code>offline-merge/100-per-peer</code> (200 total offline scalar
-					edits merged at once), Yjs V1 (<code>65.17 µs</code>, 75 B) and Yjs V2
-					(<code>79.04 µs</code>, 97 B) beat Pulsify (<code>131.54 µs</code>,
-					176 B). Yjs’s run-length compressed struct store is exceptionally
-					compact for contiguous single-actor edit bursts, and Pulsify validates
-					every incoming operation against the compiled schema before applying
-					it.
+					edits merged at once), Yjs V1 (<code>16.32 µs</code>) edges out
+					Pulsify (<code>17.95 µs</code>), though Pulsify now sends the fewest
+					bytes (66 B against 75 B). Pulsify validates every incoming operation
+					against the compiled schema before applying it.
 				</li>
 				<li>
-					<strong>16-peer map conflict:</strong> <code>json-joy</code> edges out
+					<strong>16-peer map conflict:</strong> <code>json-joy</code> beats
 					Pulsify on <code>upstream-map-conflict/16-peers</code> (
-					<code>60.00 µs</code> vs. <code>70.71 µs</code>), though Pulsify’s
+					<code>26.45 µs</code> vs. <code>34.96 µs</code>), though Pulsify’s
 					wire payload is less than half the size (464 B vs. 1,024 B).
 				</li>
 				<li>
-					<strong>History retention differs by engine:</strong> Pulsify keeps
-					exact causal journals at the producer and can send condensed scalar
-					state while retaining separate state/history vectors; Yjs runs with
-					its default GC enabled; Loro retains full time-travel history in its
-					snapshots (which makes its payloads larger but gives time-travel out
-					of the box).
+					<strong>Full history:</strong> On a long session where every engine
+					keeps its whole history, json-joy catches up and rebuilds past
+					versions faster, and Loro opens its snapshot faster. Pulsify keeps the
+					smallest payloads.
+				</li>
+				<li>
+					<strong>History retention differs by engine:</strong> Pulsify sends
+					the current state by default and keeps exact history for{" "}
+					<code>versioned()</code> fields and text; Yjs runs with its default GC
+					enabled; Loro retains full time-travel history in its snapshots (which
+					makes its payloads larger but gives time-travel out of the box).
 				</li>
 				<li>
 					<strong>Not measured in this suite:</strong> Character-by-character
@@ -423,7 +577,8 @@ export default function CrdtBenchmarksComparison() {
 
 			<h2>Run the benchmarks yourself</h2>
 			<p>
-				Every number in this post is reproducible locally in under a minute:
+				Every number in this post is reproducible locally, in about a quarter of
+				an hour for all three runtimes:
 			</p>
 			<CodeBlock title="terminal" code={reproduce} />
 			<p>

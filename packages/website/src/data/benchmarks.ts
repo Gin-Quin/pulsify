@@ -147,6 +147,11 @@ export const scenarioNames: Record<string, string> = {
 	"aged-encode": "Export an aged document",
 	"aged-load+materialize": "Open an aged document",
 	"aged-catch-up": "Catch up after an absence",
+	"aged-versioned-session": "Long session, full history",
+	"aged-versioned-encode": "Export with full history",
+	"aged-versioned-load+materialize": "Open with full history",
+	"aged-versioned-catch-up": "Catch up, full history",
+	"aged-versioned-checkout": "Rebuild a past version",
 	write_full: "Write full document",
 	read_full: "Read full history",
 	write_patch: "Append patch",
@@ -193,6 +198,16 @@ export const scenarioHelp: Record<string, string> = {
 		"A new peer imports the aged document and turns it into a plain JSON value.",
 	"aged-catch-up":
 		"A peer that left halfway through the session comes back: it receives the 3,500 edits it missed in one update, imports them and reads the document.",
+	"aged-versioned-session":
+		"The same 7,500-edit session, on a document where every engine keeps its whole history and can show any past version: a versioned() Pulsify document, a json-joy patch log, Loro. Yjs cannot rebuild an arbitrary past version and is absent.",
+	"aged-versioned-encode":
+		"Exports that document with its whole history. This is what a new peer downloads to browse past versions.",
+	"aged-versioned-load+materialize":
+		"A new peer imports the document with its whole history and turns it into a plain JSON value.",
+	"aged-versioned-catch-up":
+		"The peer that left halfway comes back and receives the 3,500 edits it missed, with their history.",
+	"aged-versioned-checkout":
+		"From the loaded document, rebuilds the document as it was halfway through the session.",
 	compact:
 		"Rewrites a document’s stored history into fewer segments, without losing any edit. On a single document nearly every attempt finds the work already done, so this row mostly times that check.",
 	read_delta:
