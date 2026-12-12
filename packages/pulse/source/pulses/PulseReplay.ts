@@ -239,8 +239,7 @@ export function restoreSourceOf(root: CoreNode): RestoreSource {
  * history of a state were only checked for their framing then.
  */
 export function replayStep(model: CoreModel, { row, patch }: ReplayStep) {
-	const dependencies = new Map([[patch, row.dependencies]]);
-	model.validate([patch], dependencies, model.stateCoverage.size > 0);
+	model.validate([patch], [row], model.stateCoverage.size > 0);
 	model.apply(patch);
 }
 

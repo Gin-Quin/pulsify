@@ -81,16 +81,17 @@ export function applyPulseUpdates(
 			meta.applyState(bytes);
 			continue;
 		}
+		const batch = bytes[0] === BATCH_VERSION && bytes[1] === OPERATIONS_VERSION;
 		const message =
 			(bytes[0] === COMPACT_VERSION || bytes[0] === COMPACT_V5_VERSION) &&
 			bytes[1] === OPERATIONS_VERSION
 				? decodeCompactSet(bytes, meta.model)
-				: bytes[0] === BATCH_VERSION && bytes[1] === OPERATIONS_VERSION
+				: batch
 					? decodeBatchMessage(bytes)
 					: decodeMessage(bytes);
 		if (message.docId !== meta.id || !("rows" in message))
 			throw new PulseError("INVALID_MESSAGE", "Expected document update");
-		meta.applyRows(message.rows);
+		meta.applyRows(message.rows, batch);
 	}
 }
 export function encodePulseUpdates(

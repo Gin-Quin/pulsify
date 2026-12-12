@@ -322,10 +322,10 @@ export const rowDependencies = (row: PulsePatchRow): PulseVersionVector =>
 	RunRow.dependenciesView(row);
 Object.freeze(RunRow.prototype);
 /** Immutable rows that rebuild their exact original bytes from the run on demand. */
-export function runRows(run: ScalarRun): PulsePatchRow[] {
-	const rows: PulsePatchRow[] = [];
+export function runRows(run: ScalarRun, gap?: PulsePatchRow): PulsePatchRow[] {
+	const rows: PulsePatchRow[] = gap ? [gap] : [];
 	for (let i = 0; i < run.count; i++) rows.push(new RunRow(run, i));
-	if (run.count === 1) return rows;
+	if (run.count === 1 && !gap) return rows;
 	Object.freeze(rows);
 	groups.set(rows, run);
 	return rows;

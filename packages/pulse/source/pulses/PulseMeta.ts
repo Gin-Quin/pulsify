@@ -43,7 +43,7 @@ export type PulseMeta = {
 	migrate(): void;
 	/** Drop what was computed for a restore that is not written after all. */
 	forgetRestore(version: PulseVersionVector): void;
-	applyRows(rows: PulsePatchRow[]): void;
+	applyRows(rows: PulsePatchRow[], owned?: boolean): void;
 	applyState(bytes: Uint8Array): void;
 	/**
 	 * An endpoint said these actors belong to another account: stop writing

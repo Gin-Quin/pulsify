@@ -73,21 +73,35 @@ function integerAt(bytes: Uint8Array, at: number): number | undefined {
 	const value = scratch.getFloat64(0, true);
 	return isIntegerValue(value) ? value : undefined;
 }
-/** References accept numeric components. Compact IDs must also round-trip
- * to exactly the same spelling, or the encoder keeps the raw string. */
+// Read decimal IDs in place. Only validation accepts other numeric
+// spellings, since a compact ID must reproduce the original string.
+function idPart(
+	s: string,
+	start: number,
+	end: number,
+	canonical: boolean,
+): number {
+	if (canonical && (start === end || (end - start > 1 && s[start] === "0")))
+		return NaN;
+	let value = 0;
+	for (let i = start; i < end; i++) {
+		const digit = s.charCodeAt(i) - 48;
+		if (digit < 0 || digit > 9)
+			return canonical ? NaN : Number(s.slice(start, end));
+		value = value * 10 + digit;
+	}
+	return value;
+}
 function nodeId(
 	target: string,
 	canonical = true,
 ): [number, number, number] | undefined {
-	const first = target.indexOf(":");
-	const second = target.indexOf(":", first + 1);
+	const first = target.indexOf(":"),
+		second = target.indexOf(":", first + 1);
 	if (first < 0 || second < 0 || target.indexOf(":", second + 1) >= 0) return;
-	const actorPart = target.slice(0, first),
-		clockPart = target.slice(first + 1, second),
-		serialPart = target.slice(second + 1);
-	const sid = Number(actorPart),
-		clock = Number(clockPart),
-		serial = Number(serialPart);
+	const sid = idPart(target, 0, first, canonical),
+		clock = idPart(target, first + 1, second, canonical),
+		serial = idPart(target, second + 1, target.length, canonical);
 	if (
 		!Number.isSafeInteger(sid) ||
 		sid < 65536 ||
@@ -95,13 +109,6 @@ function nodeId(
 		clock < 1 ||
 		!Number.isSafeInteger(serial) ||
 		serial < 0
-	)
-		return;
-	if (
-		canonical &&
-		(String(sid) !== actorPart ||
-			String(clock) !== clockPart ||
-			String(serial) !== serialPart)
 	)
 		return;
 	return [sid, clock, serial];
@@ -141,7 +148,10 @@ function documentId(d: Decoder): string {
 	d.pos = start;
 	const value = text(d);
 	validateDocId(value);
-	lastDocId = { bytes: d.arr.slice(d.pos - length, d.pos), value };
+	lastDocId = {
+		bytes: new Uint8Array(d.arr.subarray(d.pos - length, d.pos)),
+		value,
+	};
 	return value;
 }
 function sameVector(a: PulseVersionVector, b: PulseVersionVector): boolean {
@@ -389,7 +399,7 @@ export function decodeCompactSet(bytes: Uint8Array, model: Model): Update {
 			source = scratchBytes.slice();
 			requireRun(d.pos === bytes.length, "Trailing compact bytes");
 		} else {
-			source = bytes.slice(d.pos);
+			source = new Uint8Array(bytes.subarray(d.pos));
 			requireRun(
 				source.length > 0 &&
 					(source.length !== 8 || integerAt(source, 0) === undefined),
@@ -434,8 +444,10 @@ export function decodeCompactSet(bytes: Uint8Array, model: Model): Update {
 			run.expandedBytes <= MAX_LOG_BYTES,
 			"Expanded compact byte limit",
 		);
-		const rows = runRows(run);
-		if (skipped) rows.unshift(gapRow(docId, sid, clock - skipped, skipped));
+		const rows = runRows(
+			run,
+			skipped ? gapRow(docId, sid, clock - skipped, skipped) : undefined,
+		);
 		return { kind: 4, docId, requestId, vv, rows };
 	} catch (error) {
 		if (error instanceof PulseError) throw error;

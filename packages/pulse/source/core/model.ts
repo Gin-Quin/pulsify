@@ -1054,30 +1054,33 @@ export class CoreModel {
 	/** Preflight all remote changes before the journal advances. No document clone. */
 	validate(
 		patches: readonly CorePatch[],
-		dependencies: ReadonlyMap<CorePatch, PulseVersionVector>,
+		rows: readonly { dependencies: PulseVersionVector }[],
 		covered = false,
 	): void {
 		if (
 			!covered &&
 			this.maxVersion === 1 &&
-			this.validateScalarWrites(patches, dependencies)
+			this.validateScalarWrites(patches, rows)
 		)
 			return;
-		const known = new Map<string, CoreNode>();
-		const sequences = new Map<string, Set<string>>();
-		const treeKeys = new Map<string, Set<string>>();
-		const positions = new Set<string>();
-		const deadBatchTxs = new Set<string>();
-		const versions = new Map<string, { value: number; stamp: Stamp }>();
+		let known: Map<string, CoreNode> | undefined;
+		let sequences: Map<string, Set<string>> | undefined;
+		let treeKeys: Map<string, Set<string>> | undefined;
+		let positions: Set<string> | undefined;
+		let deadBatchTxs: Set<string> | undefined;
+		let versions: Map<string, { value: number; stamp: Stamp }> | undefined;
 		let root = this.root;
 		let rootStamp = this.rootStamp;
 		let rootGeneration = this.rootGeneration;
-		for (const patch of patches) {
+		for (let i = 0; i < patches.length; i++) {
+			const patch = patches[i]!;
 			const patchSchema = this.schemaFor(patch.schema);
+			// A later operation can refer to nodes and entries created here.
+			const track = patches.length > 1 || patch.ops.length > 1;
 			// The journal already checked that the vector is sorted by actor.
-			const deps = dependencies.get(patch) ?? [];
+			const deps = rows[i]!.dependencies;
 			const stamp: Stamp = [patch.lamport, patch.sid, patch.clock];
-			const treePositions = new Set<string>();
+			let treePositions: Set<string> | undefined;
 			// The roots whose version this patch writes: any root, current or not.
 			let bumps: [CoreNode, number][] | undefined;
 			for (const [, clock] of deps) {
@@ -1110,9 +1113,17 @@ export class CoreModel {
 					built.child.parent = parent;
 					built.child.parentKey = place;
 				}
-				for (const node of nodes)
-					if (!covered || !this.index.has(node.id)) known.set(node.id, node);
-				builds.push({ ...built, nodes, serialEnd: serial });
+				if (track)
+					for (const node of nodes)
+						if (!covered || !this.index.has(node.id))
+							(known ??= new Map()).set(node.id, node);
+				if (!covered)
+					builds.push({
+						value: built.value,
+						child: built.child,
+						nodes,
+						serialEnd: serial,
+					});
 				return built;
 			};
 			const id = () => `${patch.sid}:${patch.clock}:${serial++}`;
@@ -1164,7 +1175,7 @@ export class CoreModel {
 						root = created.child;
 						rootStamp = stamp;
 						rootGeneration = generation;
-						versions.set(root.id, {
+						(versions ??= new Map()).set(root.id, {
 							value: root.data.version as number,
 							stamp,
 						});
@@ -1220,7 +1231,7 @@ export class CoreModel {
 						root = created.child;
 						rootStamp = stamp;
 						rootGeneration = op.generation;
-						versions.set(root.id, {
+						(versions ??= new Map()).set(root.id, {
 							value: root.data.version as number,
 							stamp,
 						});
@@ -1228,7 +1239,7 @@ export class CoreModel {
 					continue;
 				}
 				reference(op.target);
-				const target = known.get(op.target) ?? this.index.get(op.target);
+				const target = known?.get(op.target) ?? this.index.get(op.target);
 				if (!target) {
 					if (!this.isDead(op.target, deadBatchTxs))
 						throw new PulseError("INVALID_MESSAGE", "Unknown operation target");
@@ -1272,7 +1283,7 @@ export class CoreModel {
 						for (const entry of attributeEntries(op)) reference(entry);
 					}
 					serial += op.serials ?? this.deadSerials(op, stamp, patchSchema);
-					deadBatchTxs.add(`${patch.sid}:${patch.clock}`);
+					(deadBatchTxs ??= new Set()).add(`${patch.sid}:${patch.clock}`);
 					continue;
 				}
 				const operationLayout = this.authorLayout(target, patchSchema);
@@ -1294,8 +1305,9 @@ export class CoreModel {
 						covered,
 					);
 					if (target.layout?.tree) {
-						let keys = treeKeys.get(target.id);
-						if (!keys) treeKeys.set(target.id, (keys = new Set()));
+						let keys = treeKeys?.get(target.id);
+						if (!keys)
+							(treeKeys ??= new Map()).set(target.id, (keys = new Set()));
 						if (keys.has(key) || (!covered && Object.hasOwn(target.data, key)))
 							throw new PulseError(
 								"INVALID_MESSAGE",
@@ -1333,14 +1345,14 @@ export class CoreModel {
 						if (
 							typeof position !== "string" ||
 							!position.endsWith(suffix) ||
-							treePositions.has(position) ||
+							treePositions?.has(position) ||
 							(!covered && tree?.hasTreePosition(position))
 						)
 							throw new PulseError(
 								"INVALID_MESSAGE",
 								"Tree positions must identify their creating transaction",
 							);
-						treePositions.add(position);
+						(treePositions ??= new Set()).add(position);
 					}
 					// Any root carries the managed fields, current or not.
 					const metadata = !target.parent && managedFields.has(key);
@@ -1384,7 +1396,7 @@ export class CoreModel {
 						);
 						const next =
 							version?.kind === 1 ? (version.value.value as number) : 0;
-						const prior = versions.get(target.id) ?? {
+						const prior = versions?.get(target.id) ?? {
 							value: target.data.version as number,
 							stamp: target.stamps.get("version") ?? target.initialStamp,
 						};
@@ -1447,14 +1459,14 @@ export class CoreModel {
 				} else {
 					if (target.kind === "object")
 						throw new PulseError("INVALID_MESSAGE", "Expected sequence target");
-					let added = sequences.get(target.id);
+					let added = sequences?.get(target.id);
 					const checkEntry = (entry: string) => {
 						reference(entry);
 						if (!target.entries.has(entry) && !added?.has(entry))
 							throw new PulseError("INVALID_MESSAGE", "Unknown sequence entry");
 					};
 					const isPosition = (entry: string) =>
-						Boolean(target.entries.get(entry)?.origin) || positions.has(entry);
+						Boolean(target.entries.get(entry)?.origin) || positions?.has(entry);
 					if (op.kind === 3) {
 						if (op.after) checkEntry(op.after);
 						for (const entry of op.deletes) checkEntry(entry);
@@ -1514,11 +1526,12 @@ export class CoreModel {
 							op.entries.some(isPosition)
 						)
 							throw new PulseError("INVALID_MESSAGE", "Invalid array move");
-						if (!added) sequences.set(target.id, (added = new Set()));
+						if (!added)
+							(sequences ??= new Map()).set(target.id, (added = new Set()));
 						for (const _entry of op.entries) {
 							const position = id();
 							added.add(position);
-							positions.add(position);
+							(positions ??= new Set()).add(position);
 						}
 					} else if (
 						(op.kind === 4 && isPosition(op.entry)) ||
@@ -1529,7 +1542,8 @@ export class CoreModel {
 							"Cannot mutate a relocation token",
 						);
 					if (op.kind === 3 && op.values.length) {
-						if (!added) sequences.set(target.id, (added = new Set()));
+						if (track && !added)
+							(sequences ??= new Map()).set(target.id, (added = new Set()));
 						for (const value of op.values) {
 							if (
 								target.kind === "text" &&
@@ -1541,7 +1555,7 @@ export class CoreModel {
 									"Text entries must be single Unicode characters",
 								);
 							const entry = id();
-							added.add(entry);
+							added?.add(entry);
 							build(
 								value,
 								target.kind === "text" ? undefined : operationLayout?.element,
@@ -1553,7 +1567,8 @@ export class CoreModel {
 					}
 					if (op.kind === 12) {
 						const chars = Array.from(op.text);
-						if (!added) sequences.set(target.id, (added = new Set()));
+						if (!added)
+							(sequences ??= new Map()).set(target.id, (added = new Set()));
 						for (let i = 0; i < chars.length; i++) added.add(id());
 						if (op.attributes !== undefined) {
 							if (operationLayout?.plainText)
@@ -1612,7 +1627,7 @@ export class CoreModel {
 			}
 			allocated();
 			for (const [root, value] of bumps ?? emptyBumps) {
-				const previous = versions.get(root.id) ?? {
+				const previous = versions?.get(root.id) ?? {
 					value: root.data.version as number,
 					stamp: root.stamps.get("version") ?? root.initialStamp,
 				};
@@ -1620,7 +1635,7 @@ export class CoreModel {
 					value > previous.value ||
 					(value === previous.value && newer(stamp, previous.stamp))
 				)
-					versions.set(root.id, { value, stamp });
+					(versions ??= new Map()).set(root.id, { value, stamp });
 			}
 			if (!covered) this.planned.set(patch, builds);
 		}
@@ -1699,16 +1714,14 @@ export class CoreModel {
 	}
 
 	validateSingle(patch: CorePatch, dependencies: PulseVersionVector): void {
-		if (this.maxVersion === 1 && this.validateScalarWrite(patch, dependencies))
-			return;
-		this.validate([patch], new Map([[patch, dependencies]]));
+		this.validate([patch], [{ dependencies }]);
 	}
 	private validateScalarWrites(
 		patches: readonly CorePatch[],
-		dependencies: ReadonlyMap<CorePatch, PulseVersionVector>,
+		rows: readonly { dependencies: PulseVersionVector }[],
 	): boolean {
-		for (const patch of patches)
-			if (!this.validateScalarWrite(patch, dependencies.get(patch) ?? []))
+		for (let i = 0; i < patches.length; i++)
+			if (!this.validateScalarWrite(patches[i]!, rows[i]!.dependencies))
 				return false;
 		return true;
 	}

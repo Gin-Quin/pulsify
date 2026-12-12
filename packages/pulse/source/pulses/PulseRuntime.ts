@@ -389,14 +389,7 @@ export function createRuntime(
 									? patch
 									: decode(row),
 							);
-							staging(all, () =>
-								model.validate(
-									patches,
-									new Map(
-										rows.map((row, i) => [patches[i]!, row.dependencies]),
-									),
-								),
-							);
+							staging(all, () => model.validate(patches, rows));
 						}
 					},
 					classifyPatchHistory(patch, model),
@@ -707,8 +700,6 @@ export function createRuntime(
 		}
 	};
 	let status: SynchronizationStatus = "idle";
-	const depsMap = (rows: PulsePatchRow[], patches: CorePatch[]) =>
-		new Map(rows.map((r, i) => [patches[i]!, r.dependencies]));
 	const applyDecoded = (decoded: DecodedStateV7) => {
 		let readyPatches: CorePatch[] = [];
 		let readyRows: PulsePatchRow[] = [];
@@ -736,16 +727,15 @@ export function createRuntime(
 				applyDecodedState(staged, decoded);
 				if (pp.length)
 					staging([...freshHistory, ...coveredPending], () =>
-						staged.validate(pp, depsMap(pa, pp), true),
+						staged.validate(pp, pa, true),
 					);
 				for (let i = 0; i < pa.length; i++)
 					if (classifyPatchHistory(pp[i]!, staged)) histPending.push(pa[i]!);
 				if (readyPatches.length)
-					staging(newlyReady, () =>
-						staged.validate(readyPatches, depsMap(la, readyPatches)),
-					);
+					staging(newlyReady, () => staged.validate(readyPatches, la));
 				for (const row of histPending) log.markHistory(row);
 			},
+			{ owned: true },
 		);
 		const wasLoaded = meta.loaded;
 		beginChanges();
@@ -856,7 +846,10 @@ export function createRuntime(
 					);
 				// A state the log covers brings only the history rows it lacks.
 				if (vectorCovers(log.vector, decoded.vv))
-					log.acceptStateSnapshot(decoded, () => {}, true);
+					log.acceptStateSnapshot(decoded, () => {}, {
+						covered: true,
+						owned: true,
+					});
 				else applyDecoded(decoded);
 			} catch (error) {
 				refused();
@@ -864,7 +857,7 @@ export function createRuntime(
 				throw error;
 			}
 		},
-		applyRows(rows) {
+		applyRows(rows, owned = false) {
 			if (meta.deleted)
 				throw new PulseError("NOT_FOUND", "Document was permanently deleted");
 			fresh = [];
@@ -933,14 +926,7 @@ export function createRuntime(
 						const ready = alive(all);
 						pending = ready.map(decode);
 						if (pending.length)
-							staging(all, () =>
-								model.validate(
-									pending,
-									new Map(
-										ready.map((row, i) => [pending[i]!, row.dependencies]),
-									),
-								),
-							);
+							staging(all, () => model.validate(pending, ready));
 					});
 					if (result.changed) {
 						const wasLoaded = meta.loaded;
@@ -992,7 +978,9 @@ export function createRuntime(
 							model.validateScalarRun(run, values);
 						})
 					) {
-						if (column.versioned) for (const row of rows) log.markHistory(row);
+						if (column.versioned)
+							for (let i = rows.length - run.count; i < rows.length; i++)
+								log.markHistory(rows[i]!);
 						const wasLoaded = meta.loaded;
 						const patch = new ScalarPatch(
 							run.sid,
@@ -1027,7 +1015,7 @@ export function createRuntime(
 						return;
 					}
 					// A retransmitted lone write is already applied.
-					const held = log.find(run.sid, run.clock);
+					const held = rows.length === 1 && log.find(run.sid, run.clock);
 					if (held && sameScalarWrite(held, run, meta)) return;
 				}
 
@@ -1035,21 +1023,19 @@ export function createRuntime(
 					const patch = decode(rows[0]!);
 					let covered = false;
 					// A known row comes back as a gap when its span covers more.
-					const ready = log.appendRemoteRows(rows, (available) => {
-						const live = alive(available);
-						if (live.length) {
-							covered = log.isBelowFrontier(live[0]!.sid, live[0]!.clock);
-							staging(available, () =>
-								covered
-									? model.validate(
-											[patch],
-											new Map([[patch, live[0]!.dependencies]]),
-											true,
-										)
-									: model.validateSingle(patch, live[0]!.dependencies),
-							);
-						}
-					});
+					const ready = log.appendRemoteRows(
+						rows,
+						(available) => {
+							const live = alive(available);
+							if (live.length) {
+								covered = log.isBelowFrontier(live[0]!.sid, live[0]!.clock);
+								staging(available, () =>
+									model.validate([patch], live, covered),
+								);
+							}
+						},
+						owned,
+					);
 					const readyAlive = alive(ready);
 					if (readyAlive.length) {
 						if (classifyPatchHistory(patch, model))
@@ -1081,42 +1067,45 @@ export function createRuntime(
 					}
 					return;
 				}
-				const decoded = new Map(
-					rows.map((row) => [`${row.sid}:${row.clock}`, decode(row)]),
-				);
+				// A repeated clock must select the same decoded patch even if the
+				// journal replaces an earlier span or takes a copy.
+				const decoded = new Map<number, Map<number, CorePatch>>();
+				for (const row of rows) {
+					let actor = decoded.get(row.sid);
+					if (!actor) decoded.set(row.sid, (actor = new Map()));
+					actor.set(row.clock, decode(row));
+				}
 				let livePatches: CorePatch[] = [];
 				let liveRows: PulsePatchRow[] = [];
 				let backfillPatches: CorePatch[] = [];
 				let backfillRows: PulsePatchRow[] = [];
-				const ready = log.appendRemoteRows(rows, (all) => {
-					const available = alive(all);
-					livePatches = [];
-					liveRows = [];
-					backfillPatches = [];
-					backfillRows = [];
-					for (const row of available) {
-						const patch = decoded.get(`${row.sid}:${row.clock}`) ?? decode(row);
-						if (log.isBelowFrontier(row.sid, row.clock)) {
-							backfillRows.push(row);
-							backfillPatches.push(patch);
-						} else {
-							liveRows.push(row);
-							livePatches.push(patch);
+				const ready = log.appendRemoteRows(
+					rows,
+					(all) => {
+						const available = alive(all);
+						livePatches = [];
+						liveRows = [];
+						backfillPatches = [];
+						backfillRows = [];
+						for (const row of available) {
+							const patch = decoded.get(row.sid)?.get(row.clock) ?? decode(row);
+							if (log.isBelowFrontier(row.sid, row.clock)) {
+								backfillRows.push(row);
+								backfillPatches.push(patch);
+							} else {
+								liveRows.push(row);
+								livePatches.push(patch);
+							}
 						}
-					}
-					if (backfillPatches.length)
-						staging(all, () =>
-							model.validate(
-								backfillPatches,
-								depsMap(backfillRows, backfillPatches),
-								true,
-							),
-						);
-					if (livePatches.length)
-						staging(all, () =>
-							model.validate(livePatches, depsMap(liveRows, livePatches)),
-						);
-				});
+						if (backfillPatches.length)
+							staging(all, () =>
+								model.validate(backfillPatches, backfillRows, true),
+							);
+						if (livePatches.length)
+							staging(all, () => model.validate(livePatches, liveRows));
+					},
+					owned,
+				);
 				for (let i = 0; i < backfillPatches.length; i++)
 					if (classifyPatchHistory(backfillPatches[i]!, model))
 						log.markHistory(backfillRows[i]!);

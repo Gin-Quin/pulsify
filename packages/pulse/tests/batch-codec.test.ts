@@ -1,3 +1,4 @@
+import { Buffer } from "node:buffer";
 import { expect, test } from "bun:test";
 import { array, object, record } from "@gin-quin/codec";
 import {
@@ -13,7 +14,11 @@ import {
 	versioned,
 } from "../source/index.js";
 import type { PulsePatchRow } from "../source/connection/PulsePatch.js";
-import { GAP_OPERATIONS } from "../source/core/operations.js";
+import {
+	CorePatch,
+	encodeCorePatch,
+	GAP_OPERATIONS,
+} from "../source/core/operations.js";
 import {
 	BATCH_VERSION,
 	decodeBatchMessage,
@@ -345,4 +350,74 @@ test("batch dependencies stay sorted and independent across repeated and changed
 	expect(encodeBatchMessage(decoded)).toEqual(frame);
 	decoded.rows[1]!.dependencies[0]![1]++;
 	expect(decoded.rows[2]!.dependencies).toEqual(rows[2]!.dependencies);
+});
+
+test("batch dictionaries preserve first-use order across collisions, moves and raw fallback", () => {
+	const sid = 65536;
+	const rows = Array.from({ length: 4096 }, (_, i): PulsePatchRow => {
+		const clock = i + 1;
+		// Shared suffixes exercise collisions. Trailing bytes force RAW after
+		// parsing a previously unseen schema, field and pair of move references.
+		const raw = i % 17 === 0;
+		const name = raw
+			? "partial" + i
+			: i % 5 === 0
+				? "été"
+				: String(100 + (i % 31));
+		const target = i % 3 === 0 ? "065536:1:0" : "65536:" + name + ":12345";
+		const patch = new CorePatch(sid, clock, clock, name + "-schema", [
+			{ kind: 2, target, field: name + "-field" },
+			{ kind: 6, target, entries: ["moved-" + name], after: "anchor-" + name },
+		]);
+		const bytes = encodeCorePatch(patch);
+		return {
+			docId: "dict",
+			sid,
+			clock,
+			span: 1,
+			dependencies: i ? [[sid, clock]] : [],
+			operations: raw ? new Uint8Array([...bytes, 255]) : bytes,
+		};
+	});
+	const message = {
+		kind: 4 as const,
+		docId: "dict",
+		requestId: 0,
+		vv: [],
+		rows,
+	};
+	const frame = encodeBatchMessage(message);
+
+	// The full envelope emitted by 9429c3a, including its table order.
+	expect(new Bun.CryptoHasher("sha256").update(frame).digest("hex")).toBe(
+		"6aa9194b02140a02777c1945f4d7b51ca6333b78cdfd7367adbd63f0462bc5aa",
+	);
+	const input = Buffer.from(frame);
+	const decoded = decodeBatchMessage(input);
+	input.fill(0);
+	expect(decoded).toEqual(message);
+	expect(encodeBatchMessage(decoded)).toEqual(frame);
+});
+
+test("imported exact rows and state history outlive the sender's frame", () => {
+	const Doc = definePulse(
+		"Owned",
+		versioned(object({ count: "float64" })),
+	).materialize();
+	withReplicas(Doc, "owned", (pool) => {
+		const a = pool.seed({ count: 0 });
+		for (let i = 1; i <= 128; i++) a.count = i;
+		for (const peerVersion of [6, 7] as const) {
+			const b = pool.empty();
+			const frames = exportPulseUpdates(a, [], { peerVersion }).map((f) =>
+				Buffer.from(f),
+			);
+			expect(frames[0]![0]).toBe(peerVersion);
+			applyPulseUpdates(b, frames);
+			const retained = exportPulseUpdates(b, [], { peerVersion: 7 });
+			for (const frame of frames) frame.fill(0);
+			expect(snapshotPulse(b)).toEqual(snapshotPulse(a));
+			expect(exportPulseUpdates(b, [], { peerVersion: 7 })).toEqual(retained);
+		}
+	});
 });

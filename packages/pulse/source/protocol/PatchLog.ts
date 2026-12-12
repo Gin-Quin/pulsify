@@ -238,6 +238,7 @@ function copyRow(
 			};
 }
 function lowerBound(rows: PulsePatchRow[], clock: number): number {
+	if (rows.length && rows[rows.length - 1]!.clock < clock) return rows.length;
 	let lo = 0;
 	let hi = rows.length;
 	while (lo < hi) {
@@ -246,6 +247,19 @@ function lowerBound(rows: PulsePatchRow[], clock: number): number {
 		else hi = mid;
 	}
 	return lo;
+}
+
+function rowAt(rows: PulsePatchRow[] | undefined, clock: number) {
+	if (!rows) return;
+	const row = rows[lowerBound(rows, clock)];
+	return row?.clock === clock ? row : undefined;
+}
+function insertRow(actors: Map<number, PulsePatchRow[]>, row: PulsePatchRow) {
+	const actor = actors.get(row.sid);
+	if (!actor) actors.set(row.sid, [row]);
+	else if (!actor.length || actor[actor.length - 1]!.clock < row.clock)
+		actor.push(row);
+	else actor.splice(lowerBound(actor, row.clock), 0, row);
 }
 
 /** Immutable actor sequences with causal dependencies and contiguous frontiers. */
@@ -334,29 +348,34 @@ export class PatchLog {
 		return this.appendNative(patch, toWire, beforeCommit, true, history);
 	}
 
-	/** Internal receive path: input is copied; returned rows are borrowed. */
+	/** Only the decoder may transfer owned rows. Returned rows are borrowed. */
 	appendRemoteRows(
 		incoming: readonly PulsePatchRow[],
 		beforeCommit?: (ready: PulsePatchRow[]) => void,
+		owned = false,
 	): PulsePatchRow[] {
 		for (const row of incoming) this.assertStateHistory(row);
 		incoming = this.known(incoming);
 		if (!this.pending.size) {
 			const ready =
 				incoming.length === 1
-					? this.appendSingleRemote(incoming[0]!, beforeCommit)
+					? this.appendSingleRemote(incoming[0]!, beforeCommit, owned)
 					: incoming.length > 1
-						? this.appendActorBatch(incoming, beforeCommit)
+						? this.appendActorBatch(incoming, beforeCommit, owned)
 						: undefined;
 			if (ready !== undefined) return ready;
 		}
-		return this.insert(incoming, beforeCommit, false, undefined, true);
+		return this.insert(incoming, beforeCommit, false, undefined, {
+			borrowed: true,
+			owned,
+		});
 	}
 
 	/** Ascending actor history can be checked once without building a work queue. */
 	private appendActorBatch(
 		incoming: readonly PulsePatchRow[],
 		beforeCommit: ((ready: PulsePatchRow[]) => void) | undefined,
+		owned: boolean,
 	): PulsePatchRow[] | undefined {
 		const sid = incoming[0]!.sid;
 		for (let i = 1; i < incoming.length; i++) {
@@ -408,7 +427,7 @@ export class PatchLog {
 						: clockAt(this.frontier, actorId);
 				if (have < clock) return undefined;
 			}
-			const copy = copyRow(row, false, true);
+			const copy = owned ? row : copyRow(row, false, true);
 			ready.push(copy);
 			bytes +=
 				rowOperations(copy).length +
@@ -444,6 +463,7 @@ export class PatchLog {
 	private appendSingleRemote(
 		row: PulsePatchRow,
 		beforeCommit: ((ready: PulsePatchRow[]) => void) | undefined,
+		owned: boolean,
 	): PulsePatchRow[] | undefined {
 		if (row.operations.length > MAX_PATCH_BYTES)
 			throw new PulseError("LIMIT_EXCEEDED", "Patch payload exceeds 1 MiB");
@@ -490,7 +510,7 @@ export class PatchLog {
 		)
 			throw new PulseError("LIMIT_EXCEEDED", "Document history limit exceeded");
 		const next = advance(this.frontier, row.sid, end(row));
-		const copy = copyRow(row, false, true),
+		const copy = owned ? row : copyRow(row, false, true),
 			ready = [copy];
 		if (beforeCommit) beforeCommit(ready);
 		this.rowCount++;
@@ -577,13 +597,9 @@ export class PatchLog {
 			this.budget.metadata = bytes;
 			ready = borrowed ? available : [copyRow(row, true)];
 		} else
-			ready = this.insert(
-				[row],
-				beforeCommit,
-				true,
-				() => row.encodedBytes,
+			ready = this.insert([row], beforeCommit, true, () => row.encodedBytes, {
 				borrowed,
-			);
+			});
 		this.recordNativeTail(row);
 		row.committed = true;
 		this.budget.encoded += row.encodedBytes;
@@ -596,7 +612,10 @@ export class PatchLog {
 		beforeCommit: ((ready: PulsePatchRow[]) => void) | undefined,
 		local: boolean,
 		pendingBytes?: () => number,
-		borrowed = false,
+		{
+			borrowed = false,
+			owned = false,
+		}: { borrowed?: boolean; owned?: boolean } = {},
 	): PulsePatchRow[] {
 		const fresh: PulsePatchRow[] = [];
 		const staged = new Map<string, PulsePatchRow>();
@@ -623,7 +642,8 @@ export class PatchLog {
 				throw new PulseError("INVALID_MESSAGE", "Invalid patch segment");
 			if (clockAt(row.dependencies, row.sid) > row.clock)
 				throw new PulseError("INVALID_MESSAGE", "Invalid predecessor");
-			const existing = staged.get(key(row)) ?? this.find(row.sid, row.clock);
+			const id = key(row);
+			const existing = staged.get(id) ?? this.find(row.sid, row.clock);
 			if (existing) {
 				if (local)
 					throw new PulseError("CONFLICT", "Local patch ID already exists");
@@ -667,16 +687,9 @@ export class PatchLog {
 					throw new PulseError("CONFLICT", "Actor history fork");
 			}
 			if (covered) continue;
-			const copy = local ? row : copyRow(row, false, true);
-			staged.set(key(copy), copy);
-			let actor = stagedActors.get(copy.sid);
-			if (!actor) {
-				actor = [];
-				stagedActors.set(copy.sid, actor);
-			}
-			if (!actor.length || actor[actor.length - 1]!.clock < copy.clock)
-				actor.push(copy);
-			else actor.splice(lowerBound(actor, copy.clock), 0, copy);
+			const copy = local || owned ? row : copyRow(row, false, true);
+			staged.set(id, copy);
+			insertRow(stagedActors, copy);
 			bytes +=
 				(local ? 0 : copy.operations.length) +
 				copy.dependencies.length * 16 +
@@ -688,7 +701,6 @@ export class PatchLog {
 			bytes + this.budget.encoded > MAX_LOG_BYTES
 		)
 			throw new PulseError("LIMIT_EXCEEDED", "Document history limit exceeded");
-		const pending = new Map(this.pending);
 		const clocks = new Map(this.frontier);
 		for (const row of replaced) {
 			const id = key(row),
@@ -699,10 +711,11 @@ export class PatchLog {
 				bytes -= cost(row);
 				if (staged.get(id) === row) staged.delete(id);
 			}
-			if (pending.get(id) === row) pending.delete(id);
 		}
-		for (const [id, row] of staged) pending.set(id, row);
-		const candidates = [...pending.values()];
+		const candidates: PulsePatchRow[] = [];
+		for (const row of this.pending.values())
+			if (!replaced.has(row)) candidates.push(row);
+		for (const row of staged.values()) candidates.push(row);
 		// Sorting is unnecessary on the normal ascending batch path. For reverse
 		// arrival it prevents a separate full scan for every same-actor row.
 		let ordered = true;
@@ -718,26 +731,26 @@ export class PatchLog {
 			}
 		}
 		if (!ordered) candidates.sort((a, b) => a.sid - b.sid || a.clock - b.clock);
-		let changed: boolean;
+		// Keep only blocked rows for the next pass.
+		let prior: number;
 		do {
-			changed = false;
-			for (let i = 0; i < candidates.length; i++) {
-				const row = candidates[i];
+			prior = candidates.length;
+			let waiting = 0;
+			for (const row of candidates) {
 				if (
-					!row ||
 					row.clock > (clocks.get(row.sid) ?? 1) ||
 					!covers(clocks, row.dependencies)
-				)
+				) {
+					candidates[waiting++] = row;
 					continue;
+				}
 				if (!clocks.has(row.sid) && clocks.size >= MAX_VECTOR_ENTRIES)
 					throw new PulseError("INVALID_MESSAGE", "Invalid version vector");
 				clocks.set(row.sid, Math.max(end(row), clocks.get(row.sid) ?? 0));
-				pending.delete(key(row));
-				candidates[i] = undefined!;
 				fresh.push(row);
-				changed = true;
 			}
-		} while (changed);
+			candidates.length = waiting;
+		} while (candidates.length && candidates.length < prior);
 		const frontier = fresh.length
 			? [...clocks].sort((a, b) => a[0] - b[0])
 			: this.frontier;
@@ -755,17 +768,17 @@ export class PatchLog {
 		}
 		for (const row of staged.values()) {
 			this.rowCount++;
-			let actor = this.byActor.get(row.sid);
-			if (!actor) {
-				actor = [];
-				this.byActor.set(row.sid, actor);
-			}
-			if (!actor.length || actor[actor.length - 1]!.clock < row.clock)
-				actor.push(row);
-			else actor.splice(lowerBound(actor, row.clock), 0, row);
+			insertRow(this.byActor, row);
 		}
-		this.pending.clear();
-		for (const [id, row] of pending) this.pending.set(id, row);
+		// Preserve arrival order for the rows that are still pending.
+		if (!candidates.length) this.pending.clear();
+		else {
+			const waiting = new Set(candidates);
+			for (const [id, row] of this.pending)
+				if (!waiting.has(row)) this.pending.delete(id);
+			for (const [id, row] of staged)
+				if (waiting.has(row)) this.pending.set(id, row);
+		}
 		this.frontier = frontier;
 		this.budget.metadata = bytes;
 		const result = borrowed ? fresh : fresh.map((row) => copyRow(row, local));
@@ -1102,15 +1115,18 @@ export class PatchLog {
 			coveredPending: PulsePatchRow[],
 			newlyReady: PulsePatchRow[],
 		) => void,
-		covered = false,
+		{
+			covered = false,
+			owned = false,
+		}: { covered?: boolean; owned?: boolean } = {},
 	): { newlyReady: PulsePatchRow[] } {
 		validateVector(input.vv);
 		const nextFrontier = mergeVectors(this.frontier, input.vv);
 		if (nextFrontier.length > MAX_VECTOR_ENTRIES)
 			throw new PulseError("LIMIT_EXCEEDED", "Actor limit exceeded");
 		const freshHistory: PulsePatchRow[] = [];
-		const incomingKeys = new Set<string>();
-		const seenIncoming = new Map<string, PulsePatchRow>();
+		const existingHistory = new Set<PulsePatchRow>();
+		const staged = new Map<number, PulsePatchRow[]>();
 		// A full state measures the model; a partial one adds to it.
 		const measured = covered
 			? this.stateCharge
@@ -1136,20 +1152,19 @@ export class PatchLog {
 				row.clock >= clockAt(input.vv, row.sid)
 			)
 				throw new PulseError("INVALID_MESSAGE", "Invalid state history row");
-			const id = key(row);
-			const prev = seenIncoming.get(id) ?? this.find(row.sid, row.clock);
+			const prev =
+				rowAt(staged.get(row.sid), row.clock) ?? this.find(row.sid, row.clock);
 			if (prev) {
 				if (!isGapRow(prev) && !isGapRow(row) && !sameOperations(prev, row))
 					throw new PulseError(
 						"CONFLICT",
 						"Conflicting segment for the same operation ID",
 					);
-				incomingKeys.add(id);
+				existingHistory.add(prev);
 				continue;
 			}
-			const copy = copyRow(row, false, true);
-			seenIncoming.set(id, copy);
-			incomingKeys.add(id);
+			const copy = owned ? row : copyRow(row, false, true);
+			insertRow(staged, copy);
 			freshHistory.push(copy);
 			addedBytes += cost(copy);
 		}
@@ -1186,8 +1201,7 @@ export class PatchLog {
 		beforeCommit(freshHistory, coveredPending, newlyReady);
 		// Commit: reconcile covered pending rows (keep history, drop plain).
 		for (const row of coveredPending) {
-			const id = key(row);
-			if (this.isHistoryRow(row) || incomingKeys.has(id)) {
+			if (this.isHistoryRow(row) || existingHistory.has(row)) {
 				this.markHistory(row);
 				continue;
 			}
@@ -1203,17 +1217,10 @@ export class PatchLog {
 				}
 			}
 		}
-		for (const row of input.historyRows) {
-			const existing = this.find(row.sid, row.clock);
-			if (existing) this.markHistory(existing);
-		}
+		for (const row of existingHistory) this.markHistory(row);
 		for (const row of freshHistory) {
 			this.rowCount++;
-			let actor = this.byActor.get(row.sid);
-			if (!actor) this.byActor.set(row.sid, (actor = []));
-			if (!actor.length || actor[actor.length - 1]!.clock < row.clock)
-				actor.push(row);
-			else actor.splice(lowerBound(actor, row.clock), 0, row);
+			insertRow(this.byActor, row);
 			this.markHistory(row);
 		}
 		this.budget.metadata += addedBytes;
@@ -1408,11 +1415,7 @@ export class PatchLog {
 
 	/** Internal borrowed row; callers must neither mutate nor expose it. */
 	find(sid: number, clock: number): PulsePatchRow | undefined {
-		const history = this.byActor.get(sid);
-		if (!history?.length || clock > history[history.length - 1]!.clock)
-			return undefined;
-		const at = lowerBound(history, clock);
-		return history[at]?.clock === clock ? history[at] : undefined;
+		return rowAt(this.byActor.get(sid), clock);
 	}
 	/** Internal borrowed rows; callers must neither mutate nor expose them. */
 	borrowMissing(
@@ -1458,7 +1461,12 @@ export class PatchLog {
 			expected = previous
 				? end(previous)
 				: Math.max(clockAt(this.frontier, first.sid), 1);
-		if (first.clock !== expected || (hasGap && end(first) !== run.clock))
+		if (
+			first.clock !== expected ||
+			(hasGap &&
+				(end(first) !== run.clock ||
+					first.clock !== (clockAt(this.frontier, first.sid) || 1)))
+		)
 			return false;
 		for (const [sid, clock] of external)
 			if (clockAt(this.frontier, sid) < clock) return false;

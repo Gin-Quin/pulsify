@@ -20,7 +20,7 @@ import {
 	validateVector,
 	type PulseVersionVector,
 } from "../connection/PulseVersionVector.js";
-import { GAP_OPERATIONS, isGap, type CoreField } from "../core/operations.js";
+import { GAP_OPERATIONS, isGap } from "../core/operations.js";
 import { integerAt, parseNodeId } from "./compactSet.js";
 import { PulseError } from "./errors.js";
 import {
@@ -73,50 +73,45 @@ const MAX_HALF_SAFE = Math.floor(Number.MAX_SAFE_INTEGER / 2);
 type BatchMessage = Extract<PulseMessage, { kind: 2 | 3 | 4 }>;
 type ParsedValue = {
 	layout: number;
-	data: Uint8Array;
-	integer: number | undefined;
+	data: Uint8Array | number;
 	constants: string[][];
 	texts: string[][];
 };
 type ParsedOp =
 	| { kind: 0; value: ParsedValue }
-	| { kind: 1 | 7; target: string; field: CoreField; value: ParsedValue }
-	| { kind: 2 | 8; target: string; field: CoreField }
+	| { kind: 1 | 7; target: number; field: number; value: ParsedValue }
+	| { kind: 2 | 8; target: number; field: number }
 	| {
 			kind: 3;
-			target: string;
-			after: string;
-			deletes: string[];
+			target: number;
+			after: number;
+			deletes: number[];
 			values: ParsedValue[];
 	  }
-	| { kind: 4; target: string; entry: string; value: ParsedValue }
-	| { kind: 5; target: string; entries: string[]; attributes: Uint8Array }
-	| { kind: 6; target: string; entries: string[]; after: string }
+	| { kind: 4; target: number; entry: number; value: ParsedValue }
+	| { kind: 5; target: number; entries: number[]; attributes: Uint8Array }
+	| { kind: 6; target: number; entries: number[]; after: number }
 	| { kind: 9; time: number }
 	| { kind: 10; version: PulseVersionVector; generation: number }
 	| {
 			kind: 11;
-			target: string;
-			first: string;
+			target: number;
+			first: number;
 			count: number;
 			attributes: Uint8Array;
 	  }
 	| {
 			kind: 12;
-			target: string;
-			after: string;
+			target: number;
+			after: number;
 			text: string;
 			attributes: Uint8Array;
 	  }
-	| { kind: 13; target: string; first: string; count: number };
+	| { kind: 13; target: number; first: number; count: number };
 type ParsedPayload = {
 	lamport: number;
-	schema: string;
+	schema: number;
 	ops: ParsedOp[];
-	/** The schema, with its length, is `bytes[schemaAt, schemaEnd)`. */
-	bytes: Uint8Array;
-	schemaAt: number;
-	schemaEnd: number;
 };
 
 const unknownCodec = createCodec("unknown");
@@ -126,12 +121,17 @@ const scratchBytes = new Uint8Array(scratch.buffer);
 const encodeZigZag = (n: number) => (n >= 0 ? n * 2 : -n * 2 - 1);
 const decodeZigZag = (z: number) => (z % 2 === 0 ? z / 2 : -(z + 1) / 2);
 
-function readStringList(d: Decoder): string[] {
+function readStringList<T>(d: Decoder, read: (d: Decoder) => T): T[] {
 	const count = uint(d);
 	requireRun(count <= d.arr.length - d.pos, "Invalid string list");
-	const out: string[] = new Array(count);
-	for (let i = 0; i < count; i++) out[i] = text(d);
+	const out: T[] = new Array(count);
+	for (let i = 0; i < count; i++) out[i] = read(d);
 	return out;
+}
+const emptyString = Uint8Array.of(0);
+function encodedString(d: Decoder): Uint8Array {
+	const start = d.pos;
+	return text(d) ? d.arr.subarray(start, d.pos) : emptyString;
 }
 const noPaths: string[][] = [];
 function readPaths(d: Decoder): string[][] {
@@ -139,7 +139,7 @@ function readPaths(d: Decoder): string[][] {
 	if (!count) return noPaths;
 	requireRun(count <= d.arr.length - d.pos, "Invalid path count");
 	const paths: string[][] = new Array(count);
-	for (let i = 0; i < count; i++) paths[i] = readStringList(d);
+	for (let i = 0; i < count; i++) paths[i] = readStringList(d, text);
 	return paths;
 }
 function writePaths(e: Encoder, paths: readonly (readonly string[])[]): void {
@@ -153,22 +153,72 @@ function parseValue(d: Decoder): ParsedValue {
 	const layout = uint(d),
 		len = uint(d);
 	requireRun(len <= d.arr.length - d.pos, "Truncated value");
-	const data = d.arr.subarray(d.pos, (d.pos += len));
+	const start = d.pos;
+	d.pos += len;
+	const integer = len === 8 ? integerAt(d.arr, start) : undefined;
 	return {
 		layout,
-		data,
-		integer: len === 8 ? integerAt(data, 0) : undefined,
+		data: integer ?? d.arr.subarray(start, d.pos),
 		constants: readPaths(d),
 		texts: readPaths(d),
 	};
 }
-function parseField(d: Decoder): CoreField {
+// Assign indexes in first-use order. A noncanonical row falls back to
+// raw bytes and must leave the dictionaries exactly as it found them.
+class Dictionary {
+	readonly values: string[] = [];
+	private readonly index = new Map<string, number>();
+	private readonly recent: number[] = [];
+	// A collision is a miss. Only a complete ASCII match can reuse an index.
+	read(d: Decoder): number {
+		const start = d.pos,
+			len = uint(d),
+			end = d.pos + len;
+		requireRun(end <= d.arr.length, "Truncated string");
+		// Node IDs tend to differ near the end. Use at most 256 slots per table.
+		let hash = len;
+		for (let i = Math.max(d.pos, end - 5); i < end; i++)
+			hash = (hash * 31 + d.arr[i]!) & 255;
+		const index = this.recent[hash];
+		if (index !== undefined) {
+			const previous = this.values[index];
+			if (previous?.length === len) {
+				let i = 0;
+				while (
+					i < len &&
+					d.arr[d.pos + i]! < 128 &&
+					d.arr[d.pos + i] === previous.charCodeAt(i)
+				)
+					i++;
+				if (i === len) {
+					d.pos = end;
+					return index;
+				}
+			}
+		}
+		d.pos = start;
+		const next = this.add(text(d));
+		this.recent[hash] = next;
+		return next;
+	}
+	add(value: string): number {
+		const hit = this.index.get(value);
+		if (hit !== undefined) return hit;
+		const i = this.values.push(value) - 1;
+		this.index.set(value, i);
+		return i;
+	}
+	rollback(size: number) {
+		while (this.values.length > size) this.index.delete(this.values.pop()!);
+	}
+}
+function parseField(d: Decoder, fields: Dictionary): number {
 	const tag = uint(d);
 	requireRun(tag <= 1, "Invalid field tag");
-	if (tag === 0) return text(d);
+	if (tag === 0) return fields.read(d) * 2 + 1;
 	const slot = uint(d);
 	requireRun(slot <= MAX_HALF_SAFE, "Field slot overflow");
-	return slot;
+	return slot * 2;
 }
 function parseRawUnknown(d: Decoder): Uint8Array {
 	const start = d.pos;
@@ -178,37 +228,19 @@ function parseRawUnknown(d: Decoder): Uint8Array {
 	return d.arr.subarray(start, d.pos);
 }
 
-/** The rows of a batch share their schema: the previous row's, when its bytes are the same. */
-function schemaText(d: Decoder, previous: ParsedPayload | undefined): string {
-	const at = d.pos,
-		length = uint(d),
-		end = d.pos + length;
-	const p = previous;
-	if (p && p.schemaEnd - p.schemaAt === end - at) {
-		let i = 0;
-		while (i < end - at && d.arr[at + i] === p.bytes[p.schemaAt + i]) i++;
-		if (i === end - at) {
-			d.pos = end;
-			return p.schema;
-		}
-	}
-	d.pos = at;
-	return text(d);
-}
-
 /** Strict canonical parse of a v3 operations payload; undefined triggers MODE_RAW. */
 function parsePayload(
 	bytes: Uint8Array,
-	previous?: ParsedPayload,
+	ids: Dictionary,
+	fields: Dictionary,
+	schemas: Dictionary,
 ): ParsedPayload | undefined {
 	try {
 		const d = { arr: bytes, pos: 0 } as Decoder;
 		if (uint(d) !== OPERATIONS_VERSION) return;
 		const lamport = uint(d);
 		if (lamport < 1) return;
-		const schemaAt = d.pos,
-			schema = schemaText(d, previous),
-			schemaEnd = d.pos,
+		const schema = schemas.read(d),
 			opCount = uint(d);
 		if (opCount < 1 || opCount > d.arr.length - d.pos) return;
 		const ops: ParsedOp[] = new Array(opCount);
@@ -218,16 +250,20 @@ function parsePayload(
 			else if (kind === 1 || kind === 7)
 				ops[i] = {
 					kind,
-					target: text(d),
-					field: parseField(d),
+					target: ids.read(d),
+					field: parseField(d, fields),
 					value: parseValue(d),
 				};
 			else if (kind === 2 || kind === 8)
-				ops[i] = { kind, target: text(d), field: parseField(d) };
+				ops[i] = {
+					kind,
+					target: ids.read(d),
+					field: parseField(d, fields),
+				};
 			else if (kind === 3) {
-				const target = text(d),
-					after = text(d),
-					deletes = readStringList(d),
+				const target = ids.read(d),
+					after = ids.read(d),
+					deletes = readStringList(d, (reader) => ids.read(reader)),
 					valCount = uint(d);
 				requireRun(valCount <= d.arr.length - d.pos, "Invalid values");
 				const values: ParsedValue[] = new Array(valCount);
@@ -236,25 +272,29 @@ function parsePayload(
 			} else if (kind === 4)
 				ops[i] = {
 					kind: 4,
-					target: text(d),
-					entry: text(d),
+					target: ids.read(d),
+					entry: ids.read(d),
 					value: parseValue(d),
 				};
 			else if (kind === 5)
 				ops[i] = {
 					kind: 5,
-					target: text(d),
-					entries: readStringList(d),
+					target: ids.read(d),
+					entries: readStringList(d, (reader) => ids.read(reader)),
 					attributes: parseRawUnknown(d),
 				};
-			else if (kind === 6)
+			else if (kind === 6) {
+				// Moves put the anchor before the entries in the ID table.
+				const target = ids.read(d),
+					entries = readStringList(d, text),
+					after = ids.read(d);
 				ops[i] = {
-					kind: 6,
-					target: text(d),
-					entries: readStringList(d),
-					after: text(d),
+					kind,
+					target,
+					after,
+					entries: entries.map((x) => ids.add(x)),
 				};
-			else if (kind === 9) ops[i] = { kind: 9, time: uint(d) };
+			} else if (kind === 9) ops[i] = { kind: 9, time: uint(d) };
 			else if (kind === 10) {
 				const verCount = uint(d);
 				if (verCount > MAX_VECTOR_ENTRIES) return;
@@ -269,62 +309,41 @@ function parsePayload(
 			} else if (kind === 11)
 				ops[i] = {
 					kind: 11,
-					target: text(d),
-					first: text(d),
+					target: ids.read(d),
+					first: ids.read(d),
 					count: uint(d),
 					attributes: parseRawUnknown(d),
 				};
 			else if (kind === 12)
 				ops[i] = {
 					kind: 12,
-					target: text(d),
-					after: text(d),
+					target: ids.read(d),
+					after: ids.read(d),
 					text: text(d),
 					attributes: parseRawUnknown(d),
 				};
 			else if (kind === 13)
-				ops[i] = { kind: 13, target: text(d), first: text(d), count: uint(d) };
+				ops[i] = {
+					kind: 13,
+					target: ids.read(d),
+					first: ids.read(d),
+					count: uint(d),
+				};
 			else return;
 		}
-		return d.pos === bytes.length
-			? { lamport, schema, ops, bytes, schemaAt, schemaEnd }
-			: undefined;
+		return d.pos === bytes.length ? { lamport, schema, ops } : undefined;
 	} catch {
 		return;
 	}
 }
 
-type Tables = {
-	actors: number[];
-	actorIndex: Map<number, number>;
-	schemas: string[];
-	schemaIndex: Map<string, number>;
-	fields: string[];
-	fieldIndex: Map<string, number>;
-	structIds: [number, number, number][];
-	rawIds: string[];
-	idRef: Map<string, number>;
-};
-
-function buildTables(
-	rows: readonly PulsePatchRow[],
-	parsed: (ParsedPayload | undefined)[],
-): Tables {
+function prepareBatch(rows: readonly PulsePatchRow[]) {
 	const actorSet = new Set<number>(),
-		schemaIndex = new Map<string, number>(),
-		schemas: string[] = [],
-		fieldIndex = new Map<string, number>(),
-		fields: string[] = [],
-		structIds: [number, number, number][] = [],
-		rawIds: string[] = [];
-	// A structured ID's rank, or minus a raw one's, until the actors are known.
-	const idRef = new Map<string, number>([["", 0]]);
-	const addId = (id: string) => {
-		if (idRef.has(id)) return;
-		const parts = parseNodeId(id);
-		if (parts) actorSet.add(parts[0]);
-		idRef.set(id, parts ? structIds.push(parts) : -rawIds.push(id));
-	};
+		schemas = new Dictionary(),
+		fields = new Dictionary(),
+		ids = new Dictionary();
+	ids.add("");
+	const parsed = new Array<ParsedPayload | undefined>(rows.length);
 	let previous: PulseVersionVector = [];
 	for (let i = 0; i < rows.length; i++) {
 		const row = rows[i]!,
@@ -336,99 +355,89 @@ function buildTables(
 			same = deps[j]![0] === previous[j]![0];
 		if (!same) for (const dep of deps) actorSet.add(dep[0]);
 		previous = deps;
-		const p = parsed[i];
-		if (!p) continue;
-		if (!schemaIndex.has(p.schema)) {
-			schemaIndex.set(p.schema, schemas.length);
-			schemas.push(p.schema);
+		const bytes = rowOperations(row);
+		if (isGap(bytes)) continue;
+		const schemaCount = schemas.values.length,
+			idCount = ids.values.length,
+			fieldCount = fields.values.length;
+		const p = parsePayload(bytes, ids, fields, schemas);
+		if (!p) {
+			schemas.rollback(schemaCount);
+			ids.rollback(idCount);
+			fields.rollback(fieldCount);
+			continue;
 		}
-		for (const op of p.ops) {
-			const k = op.kind;
-			if (k === 0 || k === 9) continue;
-			if (k === 10) {
-				for (const [sid] of op.version) actorSet.add(sid);
-				continue;
-			}
-			addId(op.target);
-			if (k === 3 || k === 6 || k === 12) addId(op.after);
-			if (k === 4) addId(op.entry);
-			else if (k === 11 || k === 13) addId(op.first);
-			else if (k === 3) for (const d of op.deletes) addId(d);
-			else if (k === 5 || k === 6) for (const en of op.entries) addId(en);
-			else if (
-				(k === 1 || k === 2 || k === 7 || k === 8) &&
-				typeof op.field === "string" &&
-				!fieldIndex.has(op.field)
-			) {
-				fieldIndex.set(op.field, fields.length);
-				fields.push(op.field);
-			}
-		}
+		parsed[i] = p;
+		for (const op of p.ops)
+			if (op.kind === 10) for (const [sid] of op.version) actorSet.add(sid);
 	}
+	const structIds: [number, number, number][] = [],
+		rawIds: string[] = [],
+		idRef = [0];
+	// Raw IDs follow all structured IDs, so keep their ranks negative until the split is known.
+	for (let i = 1; i < ids.values.length; i++) {
+		const id = ids.values[i]!,
+			parts = parseNodeId(id);
+		if (parts) actorSet.add(parts[0]);
+		idRef.push(parts ? structIds.push(parts) : -rawIds.push(id));
+	}
+	for (let i = 1; i < idRef.length; i++)
+		if (idRef[i]! < 0) idRef[i] = structIds.length - idRef[i]!;
 	const actors = [...actorSet].sort((a, b) => a - b);
 	const actorIndex = new Map(actors.map((sid, i) => [sid, i]));
 	for (const parts of structIds) parts[0] = actorIndex.get(parts[0])!;
-	for (let i = 0; i < rawIds.length; i++)
-		idRef.set(rawIds[i]!, structIds.length + 1 + i);
 	return {
+		parsed,
 		actors,
 		actorIndex,
-		schemas,
-		schemaIndex,
-		fields,
-		fieldIndex,
+		schemas: schemas.values,
+		fields: fields.values,
 		structIds,
 		rawIds,
 		idRef,
 	};
 }
-
+type Tables = ReturnType<typeof prepareBatch>;
 function writeBatchValue(e: Encoder, v: ParsedValue): void {
 	const layoutCode = v.layout < VAL_LAYOUT_ESC ? v.layout : VAL_LAYOUT_ESC;
 	writeUint8(
 		e,
 		(v.constants.length ? VAL_CONSTANTS : 0) |
 			(v.texts.length ? VAL_TEXTS : 0) |
-			(v.integer !== undefined ? VAL_INTEGER : 0) |
+			(typeof v.data === "number" ? VAL_INTEGER : 0) |
 			(layoutCode << VAL_LAYOUT_SHIFT),
 	);
 	if (layoutCode === VAL_LAYOUT_ESC) writeVarUint(e, v.layout);
-	if (v.integer !== undefined) writeVarUint(e, v.integer);
+	if (typeof v.data === "number") writeVarUint(e, v.data);
 	else writeVarUint8Array(e, v.data);
 	if (v.constants.length) writePaths(e, v.constants);
 	if (v.texts.length) writePaths(e, v.texts);
 }
-function writeIdList(e: Encoder, list: readonly string[], t: Tables): void {
+function writeIdList(e: Encoder, list: readonly number[], t: Tables): void {
 	writeVarUint(e, list.length);
-	for (const id of list) writeVarUint(e, t.idRef.get(id)!);
+	for (const id of list) writeVarUint(e, t.idRef[id]!);
 }
 function writeBatchOp(e: Encoder, op: ParsedOp, t: Tables): void {
 	const k = op.kind;
 	writeVarUint(e, k);
-	if (k !== 0 && k !== 9 && k !== 10) writeVarUint(e, t.idRef.get(op.target)!);
-	if (k === 1 || k === 2 || k === 7 || k === 8)
-		writeVarUint(
-			e,
-			typeof op.field === "number"
-				? op.field * 2
-				: t.fieldIndex.get(op.field)! * 2 + 1,
-		);
+	if (k !== 0 && k !== 9 && k !== 10) writeVarUint(e, t.idRef[op.target]!);
+	if (k === 1 || k === 2 || k === 7 || k === 8) writeVarUint(e, op.field);
 	if (op.kind === 0 || op.kind === 1 || op.kind === 7)
 		writeBatchValue(e, op.value);
 	else if (op.kind === 3) {
-		writeVarUint(e, t.idRef.get(op.after)!);
+		writeVarUint(e, t.idRef[op.after]!);
 		writeIdList(e, op.deletes, t);
 		writeVarUint(e, op.values.length);
 		for (const val of op.values) writeBatchValue(e, val);
 	} else if (op.kind === 4) {
-		writeVarUint(e, t.idRef.get(op.entry)!);
+		writeVarUint(e, t.idRef[op.entry]!);
 		writeBatchValue(e, op.value);
 	} else if (op.kind === 5) {
 		writeIdList(e, op.entries, t);
 		writeVarUint8Array(e, op.attributes);
 	} else if (op.kind === 6) {
 		writeIdList(e, op.entries, t);
-		writeVarUint(e, t.idRef.get(op.after)!);
+		writeVarUint(e, t.idRef[op.after]!);
 	} else if (op.kind === 9) writeVarUint(e, op.time);
 	else if (op.kind === 10) {
 		writeVarUint(e, op.version.length);
@@ -438,11 +447,11 @@ function writeBatchOp(e: Encoder, op: ParsedOp, t: Tables): void {
 		}
 		writeVarUint(e, op.generation);
 	} else if (op.kind === 11 || op.kind === 13) {
-		writeVarUint(e, t.idRef.get(op.first)!);
+		writeVarUint(e, t.idRef[op.first]!);
 		writeVarUint(e, op.count);
 		if (op.kind === 11) writeVarUint8Array(e, op.attributes);
 	} else if (op.kind === 12) {
-		writeVarUint(e, t.idRef.get(op.after)!);
+		writeVarUint(e, t.idRef[op.after]!);
 		writeVarString(e, op.text);
 		writeVarUint8Array(e, op.attributes);
 	}
@@ -455,13 +464,8 @@ export function writeBatchBody(
 ): void {
 	writeVarUint(e, rows.length);
 	if (!rows.length) return;
-	let previous: ParsedPayload | undefined;
-	const parsed = rows.map((row) => {
-		const ops = rowOperations(row);
-		const p = isGap(ops) ? undefined : parsePayload(ops, previous);
-		return ((previous = p ?? previous), p);
-	});
-	const t = buildTables(rows, parsed);
+	const t = prepareBatch(rows),
+		parsed = t.parsed;
 	writeVarUint(e, t.actors.length);
 	for (let i = 0, prev = 0; i < t.actors.length; i++) {
 		const sid = t.actors[i]!;
@@ -489,6 +493,10 @@ export function writeBatchBody(
 		i = j;
 	}
 	writeVarUint(e, runs.length);
+	// Swap the two scratch vectors only when the regular dependencies change.
+	let prevExt: number[] = [],
+		ext: number[] = [];
+	const deltas: number[] = [];
 	for (const run of runs) {
 		const first = rows[run.start]!;
 		writeVarUint(e, t.actorIndex.get(first.sid)!);
@@ -496,8 +504,8 @@ export function writeBatchBody(
 		writeVarUint(e, first.clock);
 		let expectedClock = first.clock,
 			prevLamport = 0,
-			prevSchemaIdx = 0,
-			prevExt: number[] = [];
+			prevSchemaIdx = 0;
+		prevExt.length = 0;
 		for (let k = 0; k < run.count; k++) {
 			const idx = run.start + k,
 				row = rows[idx]!,
@@ -506,13 +514,13 @@ export function writeBatchBody(
 				p = parsed[idx];
 			// The other actors' clocks, as `sid, clock` pairs in actor order.
 			let own = 0;
-			const ext: number[] = [];
+			ext.length = 0;
 			for (const dep of deps)
 				if (dep[0] === row.sid) own = dep[1];
 				else ext.push(dep[0], dep[1]);
 			const irregular = own !== (row.clock > 1 ? row.clock : 0);
 			let depMode = DEP_IRREGULAR;
-			const deltas: number[] = [];
+			deltas.length = 0;
 			if (!irregular) {
 				let same = ext.length === prevExt.length;
 				for (let i = 0; same && i < ext.length; i++)
@@ -550,9 +558,7 @@ export function writeBatchBody(
 						: MODE_STRUCT_MULTI;
 			const isStruct =
 				mode === MODE_STRUCT_SINGLE || mode === MODE_STRUCT_MULTI;
-			const schemaIdx = isStruct
-				? t.schemaIndex.get(p!.schema)!
-				: prevSchemaIdx;
+			const schemaIdx = isStruct ? p!.schema : prevSchemaIdx;
 			const schemaChanged = isStruct && schemaIdx !== prevSchemaIdx;
 			const lamportChanged = isStruct && lamportDelta !== 0;
 			const flags =
@@ -565,8 +571,7 @@ export function writeBatchBody(
 			writeUint8(e, flags);
 			if (flags & FLAG_CLOCK) writeVarUint(e, row.clock);
 			if (flags & FLAG_SPAN) writeVarUint(e, row.span);
-			const pairs =
-				depMode === DEP_DELTA ? deltas : depMode === DEP_FULL_EXT ? ext : [];
+			const pairs = depMode === DEP_FULL_EXT ? ext : deltas;
 			if (depMode === DEP_IRREGULAR)
 				for (const dep of deps) pairs.push(dep[0], dep[1]);
 			if (depMode !== DEP_SAME) writeVarUint(e, pairs.length / 2);
@@ -574,7 +579,11 @@ export function writeBatchBody(
 				writeVarUint(e, t.actorIndex.get(pairs[i]!)!);
 				writeVarUint(e, pairs[i + 1]!);
 			}
-			if (!irregular) prevExt = ext;
+			if (!irregular && depMode !== DEP_SAME) {
+				const temp = prevExt;
+				prevExt = ext;
+				ext = temp;
+			}
 			if (isStruct) {
 				if (schemaChanged) {
 					writeVarUint(e, schemaIdx);
@@ -627,8 +636,10 @@ export function readBatchBody(
 		requireRun(idx < actorCount, "Invalid actor index");
 		return actors[idx]!;
 	};
-	const schemas = readStringList(d);
-	const fields = readStringList(d);
+	// Exact rows use the same length-prefixed UTF-8. Validate each
+	// entry once and copy the original bytes at every reference.
+	const schemas = readStringList(d, encodedString);
+	const fields = readStringList(d, encodedString);
 	const structIdCount = uint(d);
 	requireRun(
 		structIdCount * 3 <= d.arr.length - d.pos,
@@ -642,7 +653,7 @@ export function readBatchBody(
 		requireRun(clock >= 1, "Invalid structured ID");
 		ids.push(`${sid}:${clock}:${serial}`);
 	}
-	for (const raw of readStringList(d)) ids.push(raw);
+	for (const raw of readStringList(d, text)) ids.push(raw);
 	const readId = () => {
 		const ref = uint(d);
 		requireRun(ref < ids.length, "Invalid ID reference");
@@ -712,7 +723,7 @@ export function readBatchBody(
 			const idx = (code - 1) / 2;
 			requireRun(idx < fields.length, "Invalid field reference");
 			writeVarUint(rowEnc, 0);
-			writeVarString(rowEnc, fields[idx]!);
+			writeUint8Array(rowEnc, fields[idx]!);
 		}
 	};
 	const decodeOp = () => {
@@ -855,7 +866,7 @@ export function readBatchBody(
 					"Invalid gap flags",
 				);
 				charge(4 + dependencies.length * 16 + docOverhead);
-				operations = GAP_OPERATIONS;
+				operations = GAP_OPERATIONS.slice();
 			} else if (mode === MODE_RAW) {
 				requireRun(
 					!(flags & (FLAG_SCHEMA | FLAG_LAMPORT)),
@@ -869,7 +880,7 @@ export function readBatchBody(
 					"Truncated raw row",
 				);
 				charge(len + dependencies.length * 16 + docOverhead);
-				operations = d.arr.slice(d.pos, (d.pos += len));
+				operations = new Uint8Array(d.arr.subarray(d.pos, (d.pos += len)));
 			} else {
 				if (flags & FLAG_SCHEMA) prevSchemaIdx = uint(d);
 				requireRun(prevSchemaIdx < schemas.length, "Invalid schema index");
@@ -890,7 +901,7 @@ export function readBatchBody(
 				rowEnc.pos = 0;
 				writeVarUint(rowEnc, OPERATIONS_VERSION);
 				writeVarUint(rowEnc, lamport);
-				writeVarString(rowEnc, schemas[prevSchemaIdx]!);
+				writeUint8Array(rowEnc, schemas[prevSchemaIdx]!);
 				writeVarUint(rowEnc, opCount);
 				for (let i = 0; i < opCount; i++) decodeOp();
 				charge(rowEnc.pos + dependencies.length * 16 + docOverhead);

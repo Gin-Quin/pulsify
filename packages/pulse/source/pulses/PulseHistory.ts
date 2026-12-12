@@ -506,7 +506,7 @@ function accepted(
 		lamport = model.lamport + 1,
 		dependencies = meta.log.vector;
 	const patches: CorePatch[] = [];
-	const covered = new Map<CorePatch, PulseVersionVector>();
+	const covered: { dependencies: PulseVersionVector }[] = [];
 	for (const ops of transactions) {
 		const patch = new CorePatch(
 			sid,
@@ -518,7 +518,7 @@ function accepted(
 		);
 		encodeCorePatch(patch, model.encoding);
 		patches.push(patch);
-		covered.set(patch, dependencies);
+		covered.push({ dependencies });
 		dependencies = mergeVectors(dependencies, [[sid, ++clock]]);
 	}
 	model.validate(patches, covered);

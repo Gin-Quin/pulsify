@@ -410,9 +410,9 @@ function differentialValidation(meta: PulseMeta): void {
 							},
 						]),
 				);
-				const deps = new Map(
-					patches.map((patch, i) => [patch, dependencies(run, i)]),
-				);
+				const deps = patches.map((_, i) => ({
+					dependencies: dependencies(run, i),
+				}));
 				same(
 					accepted(() => validateScalarRun(meta, run, values)),
 					accepted(() => meta.model.validate(patches, deps)),
@@ -654,7 +654,6 @@ function importRun(
 		run.spans = new Uint32Array(count * 2);
 	}
 	const patches: CorePatch[] = [],
-		deps = new Map<CorePatch, PulseVersionVector>(),
 		incoming: RunRow[] = [],
 		values: CoreScalar[] = [];
 	for (let i = 0; i < count; i++) {
@@ -699,7 +698,6 @@ function importRun(
 		if (patch) patches.push(patch);
 		const row = new RunRow(docId, run, i);
 		incoming.push(row);
-		if (patch) deps.set(patch, row.dependencies);
 	}
 	start = mark("decode-and-stage", start);
 	let lastPatch: CorePatch;
@@ -740,7 +738,7 @@ function importRun(
 		}
 		lastPatch = cursor;
 	} else {
-		meta.model.validate(patches, deps);
+		meta.model.validate(patches, incoming);
 		lastPatch = patches[patches.length - 1]!;
 	}
 	start = mark("preflight", start);
