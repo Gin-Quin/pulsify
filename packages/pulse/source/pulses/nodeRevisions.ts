@@ -1,8 +1,6 @@
 import type { CoreEntry, CoreModel, CoreNode } from "../core/model.js";
 import { ScalarPatch, type CorePatch } from "../core/operations.js";
 
-const directRevisions = new WeakMap<CoreNode, number>();
-const subtreeRevisions = new WeakMap<CoreNode, number>();
 const proxyNodes = new WeakMap<object, CoreNode>();
 const treeNodes = new WeakMap<
 	object,
@@ -78,7 +76,7 @@ export function textChangesSince(
 	node: CoreNode,
 	sinceRev: number,
 ): readonly TextChange[] | undefined {
-	const current = directRevisions.get(node) ?? 0;
+	const current = node.directRevision;
 	if (sinceRev === current) return [];
 	if (sinceRev > current) return undefined;
 	const log = textHistory.get(node);
@@ -121,24 +119,23 @@ export function treeNodeInfo(
 
 /** Direct mutation counter for one node (ignores mutations to descendants). */
 export function directNodeRevision(node: CoreNode): number {
-	return directRevisions.get(node) ?? 0;
+	return node.directRevision;
 }
 
 /** Subtree mutation counter for a proxy's node, or undefined if unattached. */
 export function nodeRevision(proxy: object): number | undefined {
-	const node = proxyNodes.get(proxy);
-	return node ? (subtreeRevisions.get(node) ?? 0) : undefined;
+	return proxyNodes.get(proxy)?.subtreeRevision;
 }
 
 /** Record a mutation to `node` and propagate to its ancestors. */
 export function bumpNodeRevision(node: CoreNode): void {
-	directRevisions.set(node, (directRevisions.get(node) ?? 0) + 1);
+	node.directRevision++;
 	for (
 		let current: CoreNode | undefined = node;
 		current;
 		current = current.parent
 	)
-		subtreeRevisions.set(current, (subtreeRevisions.get(current) ?? 0) + 1);
+		current.subtreeRevision++;
 }
 
 /** Record mutations applied by `patch` for every targeted node. */
@@ -165,7 +162,7 @@ export function bumpPatchRevisions(model: CoreModel, patch: CorePatch): void {
 	}
 	const finalizeText = (node: CoreNode) => {
 		bumpNodeRevision(node);
-		const rev = directRevisions.get(node)!;
+		const rev = node.directRevision;
 		const pending = pendingTextChanges.get(node);
 		pendingTextChanges.delete(node);
 		let log = textHistory.get(node);

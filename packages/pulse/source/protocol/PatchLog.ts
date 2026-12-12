@@ -13,6 +13,8 @@ import {
 	type LastValue,
 } from "../core/operations.js";
 import {
+	rowOperations,
+	rowDependencies,
 	runOperationSize,
 	scalarEntryOf,
 	scalarRunOf,
@@ -368,9 +370,11 @@ export class PatchLog {
 		let bytes = this.budget.metadata;
 		const ready: PulsePatchRow[] = [];
 		for (const row of incoming) {
-			if (row.operations.length > MAX_PATCH_BYTES)
+			const length = rowOperations(row).length;
+			const deps = rowDependencies(row);
+			if (length > MAX_PATCH_BYTES)
 				throw new PulseError("LIMIT_EXCEEDED", "Patch payload exceeds 1 MiB");
-			validateVector(row.dependencies);
+			validateVector(deps);
 			if (
 				row.docId !== this.docId ||
 				row.sid < 65536 ||
@@ -379,10 +383,10 @@ export class PatchLog {
 				!Number.isSafeInteger(row.clock) ||
 				row.span < 1 ||
 				!Number.isSafeInteger(end(row)) ||
-				!row.operations.length
+				!length
 			)
 				throw new PulseError("INVALID_MESSAGE", "Invalid patch segment");
-			const predecessor = clockAt(row.dependencies, sid);
+			const predecessor = clockAt(deps, sid);
 			if (predecessor > row.clock)
 				throw new PulseError("INVALID_MESSAGE", "Invalid predecessor");
 			const existing = this.find(row.sid, row.clock);
@@ -397,7 +401,7 @@ export class PatchLog {
 			if (row.clock !== nextClock) return undefined;
 			if (nextClock > 1 && predecessor < nextClock)
 				throw new PulseError("CONFLICT", "Actor history fork");
-			for (const [actorId, clock] of row.dependencies) {
+			for (const [actorId, clock] of deps) {
 				const have =
 					actorId === sid && (previous || ready.length)
 						? nextClock
@@ -407,8 +411,8 @@ export class PatchLog {
 			const copy = copyRow(row, false, true);
 			ready.push(copy);
 			bytes +=
-				copy.operations.length +
-				copy.dependencies.length * 16 +
+				rowOperations(copy).length +
+				rowDependencies(copy).length * 16 +
 				copy.docId.length * 2 +
 				40;
 			nextClock = end(copy);

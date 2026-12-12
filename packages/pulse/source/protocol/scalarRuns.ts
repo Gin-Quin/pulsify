@@ -166,15 +166,20 @@ export function runDependencies(
 	run: Pick<ScalarRun, "sid" | "clock" | "external">,
 	offset: number,
 ): PulseVersionVector {
-	const result = run.external.map(([sid, clock]): [number, number] => [
-			sid,
-			clock,
-		]),
-		clock = run.clock + offset;
-	if (clock > 1) {
-		const at = result.findIndex(([sid]) => sid > run.sid);
-		result.splice(at < 0 ? result.length : at, 0, [run.sid, clock]);
+	const clock = run.clock + offset;
+	const result: PulseVersionVector = new Array(
+		run.external.length + Number(clock > 1),
+	);
+	let i = 0,
+		insert = clock > 1;
+	for (const [sid, value] of run.external) {
+		if (insert && sid > run.sid) {
+			result[i++] = [run.sid, clock];
+			insert = false;
+		}
+		result[i++] = [sid, value];
 	}
+	if (insert) result[i] = [run.sid, clock];
 	return result;
 }
 export function sameRunDependencies(

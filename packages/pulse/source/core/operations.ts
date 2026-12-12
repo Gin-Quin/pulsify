@@ -17,6 +17,7 @@ import {
 	type Decoder,
 	type Encoder,
 } from "@gin-quin/codec";
+import { WireReader } from "../protocol/wireCodec.js";
 import { OPERATIONS_VERSION } from "../protocol/versions.js";
 import type { PulsePatchRow } from "../connection/PulsePatch.js";
 import { PulseError } from "../protocol/errors.js";
@@ -280,17 +281,17 @@ export function lastValueOfPatch(patch: CorePatch): LastValue | undefined {
 /** `undefined` unless the row is one last-value write. */
 export function lastValueOf(operations: Uint8Array): LastValue | undefined {
 	try {
-		const decoder = createDecoder(operations);
+		const decoder = new WireReader(operations);
 		if (readVarUint(decoder) !== OPERATIONS_VERSION) return;
 		const lamport = readVarUint(decoder);
-		const schema = readVarString(decoder);
+		const schema = readPatchString(decoder, 0);
 		if (readVarUint(decoder) !== 1) return;
 		const kind = readVarUint(decoder);
 		if (kind !== 7 && kind !== 8) return;
-		const target = readVarString(decoder);
+		const target = readPatchString(decoder, 1);
 		const field: CoreField =
 			readVarUint(decoder) === 0
-				? readVarString(decoder)
+				? readPatchString(decoder, 2)
 				: readVarUint(decoder);
 		return { schema, lamport, target, field };
 	} catch {
@@ -305,7 +306,7 @@ export function lastRegisterOf(
 	operations: Uint8Array,
 ): { lamport: number; register: Uint8Array } | undefined {
 	try {
-		const decoder = createDecoder(operations);
+		const decoder = new WireReader(operations);
 		if (readVarUint(decoder) !== OPERATIONS_VERSION) return;
 		const lamport = readVarUint(decoder);
 		const schema = readVarUint(decoder);
@@ -573,7 +574,7 @@ export function decodeCorePatch(
 			throw new PulseError("LIMIT_EXCEEDED", "Patch payload exceeds 1 MiB");
 		// A span above one also covers replaced writes that followed this one.
 		if (isGap(operations)) return new CorePatch(row.sid, row.clock, 1, "", []);
-		const decoder = createDecoder(operations);
+		const decoder = new WireReader(operations);
 		const decoded = decodePatch(decoder);
 		if (
 			decoder.pos !== operations.length ||

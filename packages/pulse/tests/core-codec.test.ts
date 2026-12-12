@@ -220,3 +220,30 @@ test("warm register caches still reject truncated lengths and invalid field vari
 			).toThrow();
 	}
 });
+
+test("fixed-width attributes decode within an offset row after a long Unicode string", () => {
+	const patch = new CorePatch(65536, 2, 2, "schema", [
+		{
+			kind: 12,
+			target: "65536:1:0",
+			after: "",
+			text: "é🌍".repeat(4096),
+			attributes: { width: 1.25, height: -Math.PI },
+		},
+	]);
+	const bytes = encodeCorePatch(patch);
+	const buffer = new Uint8Array(bytes.length + 20);
+	buffer.set(bytes, 7);
+	const row = {
+		docId: "attrs",
+		sid: patch.sid,
+		clock: patch.clock,
+		span: 1,
+		dependencies: [],
+		operations: buffer.subarray(7, 7 + bytes.length),
+	};
+	expect(decodeCorePatch(row).ops).toEqual(patch.ops);
+	expect(() =>
+		decodeCorePatch({ ...row, operations: row.operations.subarray(0, -1) }),
+	).toThrow();
+});

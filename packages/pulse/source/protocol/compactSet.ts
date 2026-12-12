@@ -1,5 +1,4 @@
 import {
-	createDecoder,
 	createEncoder,
 	toUint8Array,
 	writeFloat64,
@@ -41,6 +40,7 @@ import {
 } from "./scalarRuns.js";
 import { validateDocId } from "./validateDocId.js";
 import { decodeDeadCompact } from "./stateCodec.js";
+import { WireReader } from "./wireCodec.js";
 import { OPERATIONS_VERSION } from "./versions.js";
 
 /**
@@ -73,15 +73,38 @@ function integerAt(bytes: Uint8Array, at: number): number | undefined {
 	const value = scratch.getFloat64(0, true);
 	return isIntegerValue(value) ? value : undefined;
 }
-/** Node IDs are `actor:clock:serial`; anything else keeps the exact envelope. */
-function nodeId(target: string): [number, number, number] | undefined {
-	const parts = target.split(":");
-	if (parts.length !== 3) return;
-	const id = parts.map(Number) as [number, number, number];
-	if (id[0] < 65536 || id[1] < 1 || id[2] < 0) return;
-	return id.every((n, i) => Number.isSafeInteger(n) && String(n) === parts[i])
-		? id
-		: undefined;
+/** References accept numeric components. Compact IDs must also round-trip
+ * to exactly the same spelling, or the encoder keeps the raw string. */
+function nodeId(
+	target: string,
+	canonical = true,
+): [number, number, number] | undefined {
+	const first = target.indexOf(":");
+	const second = target.indexOf(":", first + 1);
+	if (first < 0 || second < 0 || target.indexOf(":", second + 1) >= 0) return;
+	const actorPart = target.slice(0, first),
+		clockPart = target.slice(first + 1, second),
+		serialPart = target.slice(second + 1);
+	const sid = Number(actorPart),
+		clock = Number(clockPart),
+		serial = Number(serialPart);
+	if (
+		!Number.isSafeInteger(sid) ||
+		sid < 65536 ||
+		!Number.isSafeInteger(clock) ||
+		clock < 1 ||
+		!Number.isSafeInteger(serial) ||
+		serial < 0
+	)
+		return;
+	if (
+		canonical &&
+		(String(sid) !== actorPart ||
+			String(clock) !== clockPart ||
+			String(serial) !== serialPart)
+	)
+		return;
+	return [sid, clock, serial];
 }
 export { isIntegerValue, integerAt, nodeId as parseNodeId };
 /** The sender vector is implied when it is this row's dependencies plus the row. */
@@ -131,7 +154,7 @@ function sameVector(a: PulseVersionVector, b: PulseVersionVector): boolean {
 function parseScalarRow(row: PulsePatchRow, model: Model) {
 	try {
 		const b = row.operations,
-			d = createDecoder(b);
+			d = new WireReader(b);
 		if (uint(d) !== OPERATIONS_VERSION) return;
 		const lamport = uint(d),
 			schema = text(d),
@@ -298,7 +321,7 @@ export function encodeCompactSet(
 export function decodeCompactSet(bytes: Uint8Array, model: Model): Update {
 	try {
 		requireRun(bytes.length <= MAX_FRAME_BYTES, "Compact frame limit");
-		const d = createDecoder(bytes);
+		const d = new WireReader(bytes);
 		const version = uint(d);
 		const vOk =
 			(version === 4 || version === 5) && uint(d) === OPERATIONS_VERSION;

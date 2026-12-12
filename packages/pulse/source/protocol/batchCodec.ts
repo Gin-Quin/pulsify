@@ -34,6 +34,7 @@ import {
 	requireRun,
 	rowDependencies,
 	rowOperations,
+	runDependencies,
 	text,
 	uint,
 	vector,
@@ -789,6 +790,7 @@ export function readBatchBody(
 			prevSchemaIdx = 0;
 		requireRun(expectedClock >= 1, "Invalid run start clock");
 		const ext = new Map<number, number>();
+		let external: PulseVersionVector = [];
 		for (let k = 0; k < count; k++) {
 			requireRun(d.pos < d.arr.length, "Truncated batch row");
 			const flags = d.arr[d.pos++]!,
@@ -839,9 +841,10 @@ export function readBatchBody(
 					ext.size + (clock > 1 ? 1 : 0) <= MAX_VECTOR_ENTRIES,
 					"Dependency vector limit",
 				);
-				dependencies = [...ext];
-				if (clock > 1) dependencies.push([sid, clock]);
-				dependencies.sort((a, b) => a[0] - b[0]);
+				// An unchanged vector already has the right actor order.
+				if (depMode !== DEP_SAME)
+					external = [...ext].sort((a, b) => a[0] - b[0]);
+				dependencies = runDependencies({ sid, clock, external }, 0);
 			}
 			validateVector(dependencies);
 			const mode = (flags >> FLAG_MODE_SHIFT) & 3;

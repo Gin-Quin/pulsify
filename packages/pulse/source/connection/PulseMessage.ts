@@ -19,7 +19,6 @@ import {
 	type TupleSchema,
 	type UnionSchema,
 	array,
-	createDecoder,
 	object,
 	readUint8,
 	readUint8Array,
@@ -28,7 +27,7 @@ import {
 	tuple,
 	union,
 } from "@gin-quin/codec";
-import { wireCodec } from "../protocol/wireCodec.js";
+import { wireCodec, WireReader } from "../protocol/wireCodec.js";
 import { PulseError } from "../protocol/errors.js";
 import {
 	MAX_FRAME_BYTES,
@@ -249,7 +248,7 @@ function decodeEnvelope1(bytes: Uint8Array): PulseMessage {
 		throw new PulseError("LIMIT_EXCEEDED", "Message exceeds 8 MiB");
 	let message: PulseMessage;
 	try {
-		const d = createDecoder(bytes);
+		const d = new WireReader(bytes);
 		const protocolVersion = readVarUint(d);
 		const operationsVersion = readVarUint(d);
 		if (

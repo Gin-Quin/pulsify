@@ -21,6 +21,7 @@ import {
 	type PulseVersionVector,
 } from "../connection/PulseVersionVector.js";
 import { MAX_RANGE_MARKS } from "../protocol/limits.js";
+import { clockAt } from "../protocol/PatchLog.js";
 import { parseNodeId } from "../protocol/compactSet.js";
 import { MigrationDriftError, PulseError } from "../protocol/errors.js";
 import {
@@ -34,6 +35,7 @@ import {
 	schemaFingerprint,
 	widens,
 	type CompiledPulseSchema,
+	type PulseField,
 	type PulseLayout,
 } from "./schema.js";
 import {
@@ -94,7 +96,6 @@ export type RestoreSource = {
 	}[];
 };
 const emptyNodeMap = new Map<string, CoreNode>();
-const emptyStampMap = new Map<string, Stamp>();
 const emptyEntryMap = new Map<string, CoreEntry>();
 const emptyEntryArray: CoreEntry[] = [];
 /** Unformatted characters share one empty map until `mark` writes to them. */
@@ -110,7 +111,10 @@ export class CoreNode {
 		(this.moveMap ??= new Map()).set(id, position);
 	}
 	private childMap: Map<string, CoreNode> | undefined;
-	readonly stamps: Map<string, Stamp>;
+	private stampMap: Map<string, Stamp> | undefined;
+	get stamps(): Map<string, Stamp> {
+		return (this.stampMap ??= new Map());
+	}
 	readonly entries: Map<string, CoreEntry>;
 	readonly heads: CoreEntry[];
 	readonly order: CoreEntry[];
@@ -118,6 +122,8 @@ export class CoreNode {
 	parent: CoreNode | undefined;
 	parentKey: string | undefined;
 	proxy: unknown;
+	directRevision = 0;
+	subtreeRevision = 0;
 	treeVersion = 0;
 	private treePositionSet: Set<string> | undefined;
 	constructor(
@@ -130,7 +136,6 @@ export class CoreNode {
 	) {
 		this.wireLayout = wireLayout ?? layout;
 		const object = kind === "object";
-		this.stamps = object ? new Map() : emptyStampMap;
 		this.entries = object ? emptyEntryMap : new Map();
 		this.heads = object ? emptyEntryArray : [];
 		this.order = object ? emptyEntryArray : [];
@@ -654,22 +659,15 @@ export class CoreModel {
 			layout ? layout.prepare(input) : prepareValue(input),
 			field ?? layout,
 		);
-		this.commit(
-			[
-				{
-					kind: 1,
-					target: node.id,
-					field: this.maxVersion > 1 ? key : (field?.id ?? key),
-					value,
-					...(this.plain(layout, value) &&
-					!this.epoch(key, this.maxVersion, node)
-						? { last: true as const }
-						: {}),
-				},
-			],
-			undefined,
-			layout?.timestamps ? Date.now() : undefined,
-		);
+		const op: CoreOperation = {
+			kind: 1,
+			target: node.id,
+			field: this.maxVersion > 1 ? key : (field?.id ?? key),
+			value,
+		};
+		if (this.plain(layout, value) && !this.epoch(key, this.maxVersion, node))
+			op.last = true;
+		this.commit([op], undefined, layout?.timestamps ? Date.now() : undefined);
 	}
 	delete(node: CoreNode, key: string): void {
 		this.assertWritable(node, key);
@@ -781,15 +779,17 @@ export class CoreModel {
 		});
 		// A stored map is a record of key strings; hand back the Map it stands for.
 		const element = node.layout?.element;
-		const removed = count
-			? node.visible
-					.slice(start, start + count)
-					.map((entry) =>
-						element && containsMap(element)
-							? element.snapshot(entry.value)
-							: structuredClone(entry.value),
-					)
-			: [];
+		const removed: unknown[] = [],
+			deletes: string[] = [];
+		for (let i = start; i < start + count; i++) {
+			const entry = node.visible[i]!;
+			deletes.push(entry.id);
+			removed.push(
+				element && containsMap(element)
+					? element.snapshot(entry.value)
+					: structuredClone(entry.value),
+			);
+		}
 		if (tuple && values.length) {
 			this.commit(
 				values.map((value, i) => ({
@@ -817,9 +817,7 @@ export class CoreModel {
 						after: start
 							? this.position(node, node.visible[start - 1]!).id
 							: "",
-						deletes: node.visible
-							.slice(start, start + count)
-							.map((entry) => entry.id),
+						deletes,
 						values,
 					},
 				],
@@ -1076,13 +1074,13 @@ export class CoreModel {
 		let rootGeneration = this.rootGeneration;
 		for (const patch of patches) {
 			const patchSchema = this.schemaFor(patch.schema);
-			const deps = new Map(dependencies.get(patch));
+			// The journal already checked that the vector is sorted by actor.
+			const deps = dependencies.get(patch) ?? [];
 			const stamp: Stamp = [patch.lamport, patch.sid, patch.clock];
 			const treePositions = new Set<string>();
 			// The roots whose version this patch writes: any root, current or not.
 			let bumps: [CoreNode, number][] | undefined;
-			for (const [actor, clock] of deps) {
-				void actor;
+			for (const [, clock] of deps) {
 				if (clock < 1)
 					throw new PulseError("INVALID_MESSAGE", "Invalid dependency");
 			}
@@ -1096,7 +1094,7 @@ export class CoreModel {
 				parent?: CoreNode,
 				place?: string,
 			) => {
-				const nodes = new Map<string, CoreNode>();
+				const nodes: CoreNode[] = [];
 				const built = this.build(
 					value,
 					id,
@@ -1112,27 +1110,19 @@ export class CoreModel {
 					built.child.parent = parent;
 					built.child.parentKey = place;
 				}
-				for (const [key, node] of nodes)
-					if (!covered || !this.index.has(key)) known.set(key, node);
+				for (const node of nodes)
+					if (!covered || !this.index.has(node.id)) known.set(node.id, node);
 				builds.push({ ...built, nodes, serialEnd: serial });
 				return built;
 			};
 			const id = () => `${patch.sid}:${patch.clock}:${serial++}`;
 			const reference = (ref: string) => {
-				const parts = ref.split(":");
-				const sid = Number(parts[0]),
-					clock = Number(parts[1]);
+				const parts = parseNodeId(ref, false);
 				if (
-					parts.length !== 3 ||
-					!Number.isSafeInteger(sid) ||
-					!Number.isSafeInteger(clock) ||
-					!Number.isSafeInteger(Number(parts[2])) ||
-					Number(parts[2]) < 0 ||
-					clock < 1 ||
-					sid < 65536 ||
+					!parts ||
 					!(
-						(sid === patch.sid && clock === patch.clock) ||
-						(deps.get(sid) ?? 0) > clock
+						(parts[0] === patch.sid && parts[1] === patch.clock) ||
+						clockAt(deps, parts[0]) > parts[1]
 					)
 				)
 					throw new PulseError(
@@ -1191,7 +1181,7 @@ export class CoreModel {
 					if (
 						!Number.isSafeInteger(op.generation) ||
 						op.generation < 1 ||
-						op.version.some(([sid, clock]) => (deps.get(sid) ?? 0) < clock)
+						op.version.some(([sid, clock]) => clockAt(deps, sid) < clock)
 					)
 						throw new PulseError(
 							"INVALID_MESSAGE",
@@ -1401,7 +1391,7 @@ export class CoreModel {
 						const concurrent =
 							covered ||
 							next > prior.value ||
-							(deps.get(prior.stamp[1]) ?? 0) <= prior.stamp[2];
+							clockAt(deps, prior.stamp[1]) <= prior.stamp[2];
 						// A migration rebuilds what its chain rebuilt, constant or not.
 						const captured =
 							!target.parent &&
@@ -1927,7 +1917,7 @@ export class CoreModel {
 			const staged = planned?.[builtIndex++];
 			if (staged) {
 				serial = staged.serialEnd;
-				for (const [key, node] of staged.nodes) this.index.set(key, node);
+				for (const node of staged.nodes) this.index.set(node.id, node);
 				return staged;
 			}
 			const built = this.build(
@@ -2500,7 +2490,7 @@ export class CoreModel {
 				value.layoutId === undefined
 					? undefined
 					: schema?.layouts[value.layoutId];
-			this.build(value, id, stamp, layout, new Map());
+			this.build(value, id, stamp, layout, []);
 		};
 		if (op.kind === 1 && op.last) return 0;
 		if (op.kind === 1 || op.kind === 4) count(op.value);
@@ -2747,7 +2737,7 @@ export class CoreModel {
 		id: () => string,
 		stamp: Stamp,
 		layout: PulseLayout | undefined,
-		index: Map<string, CoreNode>,
+		index: Map<string, CoreNode> | CoreNode[],
 		reuse = false,
 		documentRoot = false,
 		validate = false,
@@ -2802,13 +2792,14 @@ export class CoreModel {
 					}
 			}
 			const captured =
+				validate &&
 				!(documentRoot && depth === 0) &&
 				(constant ||
 					current?.constant ||
 					current?.frozen ||
 					current?.kind === "literal" ||
 					(constantPaths.size && constantPaths.has(keyPath(path))));
-			if (validate && captured)
+			if (captured)
 				return {
 					value: this.receivedConstant(value, current, depth),
 					child: undefined,
@@ -2855,7 +2846,8 @@ export class CoreModel {
 					current,
 					stamp,
 				);
-				index.set(node.id, node);
+				if (Array.isArray(index)) index.push(node);
+				else index.set(node.id, node);
 				return { value, child: node };
 			}
 			const isText =
@@ -2880,16 +2872,17 @@ export class CoreModel {
 				};
 			const array = isText || Array.isArray(value);
 			const root = documentRoot && depth === 0;
-			let keys: readonly string[] | undefined;
-			if (current?.kind === "object") {
-				const cache = root ? rootKeyCache : fieldKeyCache;
-				keys = cache.get(current);
+			// Object fields are already in wire order. Only the root may
+			// need extra keys for metadata outside the application schema.
+			const fields = current?.kind === "object" ? current.fields : undefined;
+			let keys: readonly (string | PulseField)[] | undefined = fields;
+			if (root && current && fields) {
+				keys = rootKeyCache.get(current);
 				if (!keys) {
-					const declared = current.fields.map((field) => field.key);
-					if (root)
-						for (const key of managedFields)
-							if (!current.fieldsByKey.has(key)) declared.push(key);
-					cache.set(current, declared);
+					const declared: (string | PulseField)[] = [...fields];
+					for (const key of managedFields)
+						if (!current.fieldsByKey.has(key)) declared.push(key);
+					rootKeyCache.set(current, declared);
 					keys = declared;
 				}
 			}
@@ -2900,7 +2893,7 @@ export class CoreModel {
 				if (actual.length !== keys.length) useInput = false;
 				else
 					for (let i = 0; i < keys.length; i++)
-						if (actual[i] !== keys[i]) {
+						if (actual[i] !== (fields?.[i]?.key ?? keys[i])) {
 							useInput = false;
 							break;
 						}
@@ -2921,7 +2914,8 @@ export class CoreModel {
 				current,
 				stamp,
 			);
-			index.set(node.id, node);
+			if (Array.isArray(index)) index.push(node);
+			else index.set(node.id, node);
 			if (array) {
 				const values = (
 					isText ? Array.from(value as string) : value
@@ -2964,8 +2958,9 @@ export class CoreModel {
 				}
 			} else {
 				keys ??= Object.keys(value);
-				for (const key of keys) {
-					const field = current?.fieldsByKey.get(key);
+				for (const entry of keys) {
+					const field = typeof entry === "string" ? undefined : entry;
+					const key = typeof entry === "string" ? entry : entry.key;
 					if (!Object.hasOwn(value, key)) {
 						if (validate) field?.layout.assertShallow(undefined);
 						continue;
@@ -3222,7 +3217,7 @@ function counterEdit(
 type BuiltValue = {
 	value: unknown;
 	child: CoreNode | undefined;
-	nodes: Map<string, CoreNode>;
+	nodes: CoreNode[];
 	serialEnd: number;
 };
 /** A 20 bump has no operation to create missing text or counter nodes. */
@@ -3327,8 +3322,7 @@ export function resolveLayout(
 		}
 	return layout;
 }
-const fieldKeyCache = new WeakMap<PulseLayout, string[]>();
-const rootKeyCache = new WeakMap<PulseLayout, string[]>();
+const rootKeyCache = new WeakMap<PulseLayout, (string | PulseField)[]>();
 const unknownLayout = compilePulseSchema("unknown").root;
 const schemaCache = new WeakMap<
 	CompiledPulseSchema,

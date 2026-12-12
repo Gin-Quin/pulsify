@@ -131,8 +131,7 @@ export function encodePulseUpdates(
 			vv: meta.log.vector,
 			rows: [] as PulsePatchRow[],
 		};
-		if (vectorCovers(vv, meta.log.vector))
-			return [encodeBatchMessage(updateMsg)];
+		if (vectorCovers(vv, updateMsg.vv)) return [encodeBatchMessage(updateMsg)];
 		if (!vv.length) {
 			if (!meta.model.root) return [encodeBatchMessage(updateMsg)];
 			if (!meta.log.hasStateCoverage && !meta.log.borrowStates().length) {

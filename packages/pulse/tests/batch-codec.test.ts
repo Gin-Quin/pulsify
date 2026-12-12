@@ -313,3 +313,36 @@ test("envelope 6 enforces pre-allocation row and byte limits and chunks large ba
 	const rebuilt = frames.flatMap((f) => decodeBatchMessage(f).rows);
 	expect(rebuilt).toEqual(many);
 });
+
+test("batch dependencies stay sorted and independent across repeated and changed vectors", () => {
+	const sid = 65538;
+	const rows = Array.from({ length: 4096 }, (_, i): PulsePatchRow => {
+		const clock = i + 1;
+		// Decreasing clocks force full replacements. Irregular rows do not
+		// change the external vector that the following regular row inherits.
+		const low = 1 + (Math.floor(i / 16) % 4);
+		const dependencies: PulsePatchRow["dependencies"] = [[65536, low]];
+		if (clock > 1 && i % 13) dependencies.push([sid, clock]);
+		if (i % 32 < 16) dependencies.push([65539, 3]);
+		return {
+			docId: "deps",
+			sid,
+			clock,
+			span: 1,
+			dependencies,
+			operations: GAP_OPERATIONS,
+		};
+	});
+	const frame = encodeBatchMessage({
+		kind: 4,
+		docId: "deps",
+		requestId: 0,
+		vv: [],
+		rows,
+	});
+	const decoded = decodeBatchMessage(frame);
+	expect(decoded.rows).toEqual(rows);
+	expect(encodeBatchMessage(decoded)).toEqual(frame);
+	decoded.rows[1]!.dependencies[0]![1]++;
+	expect(decoded.rows[2]!.dependencies).toEqual(rows[2]!.dependencies);
+});
