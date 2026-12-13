@@ -76,7 +76,7 @@ export function BenchmarkTable(props: {
 	/** A caveat about the whole table, shown in an info bubble after the caption. */
 	note?: string;
 }) {
-	// Use the unrounded mean of available results in the currently displayed table.
+	// Keep Pulsify first, then sort the other engines by their unrounded mean.
 	const columns = createMemo(() =>
 		props.fixedOrder
 			? props.columns
@@ -96,6 +96,9 @@ export function BenchmarkTable(props: {
 						};
 					})
 					.sort((a, b) => {
+						if (a.column.id === b.column.id) return 0;
+						if (a.column.id === "pulsify") return -1;
+						if (b.column.id === "pulsify") return 1;
 						if (a.mean === undefined) return b.mean === undefined ? 0 : 1;
 						if (b.mean === undefined) return -1;
 						return props.direction === "higher"
