@@ -221,7 +221,7 @@
 
 .content p,
 .content li {
-	color: var(--color-text-muted);
+	color: var(--color-text-body);
 }
 
 .content strong {
@@ -263,7 +263,7 @@
 	border-bottom: var(--border-width) solid var(--color-divider);
 	text-align: left;
 	vertical-align: top;
-	color: var(--color-text-muted);
+	color: var(--color-text-body);
 }
 
 .content th {
@@ -276,7 +276,7 @@
 	border-left: 3px solid var(--color-accent);
 	border-radius: var(--radius-sm);
 	background: var(--color-surface);
-	color: var(--color-text-muted);
+	color: var(--color-text-body);
 	font-size: var(--font-size-sm);
 }
 

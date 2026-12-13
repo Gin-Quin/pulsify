@@ -16,6 +16,18 @@ export interface Article {
  */
 export const articles: Article[] = [
 	{
+		path: "/blog/full-stack-nextjs-without-crud-local-first",
+		title:
+			"Building a full-stack Next.js app without CRUD: how local-first replaces your API layer",
+		description:
+			"In a classic React and Next.js stack, changing one field takes API routes, async mutations, optimistic state and rollbacks. With Pulsify and Pulsify Cloud, it is task.done = true.",
+		date: "2026-12-13",
+		readingTime: "5 min read",
+		image: "/images/blog/full-stack-nextjs-without-crud.png",
+		imageAlt:
+			"Abstract razor-straight cyan and mint light beam passing cleanly through four fading violet glass layers into a glowing faceted crystal diamond encircled by an orbital ring",
+	},
+	{
 		path: "/blog/the-first-typed-crdt-engine",
 		title: "A typed CRDT engine: why schemas belong inside the CRDT",
 		description:

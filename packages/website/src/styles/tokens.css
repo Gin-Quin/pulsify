@@ -14,8 +14,9 @@
 	--color-divider: rgb(255 255 255 / 0.07);
 
 	/* Color: content */
-	--color-text: #e8f6f8;
-	--color-text-muted: #8fb2ba;
+	--color-text: #f5fcfd;
+	--color-text-body: #d8ecef;
+	--color-text-muted: #afcdd4;
 	--color-text-on-accent: #032028;
 
 	/* Color: brand */
@@ -130,7 +131,8 @@
 	--color-divider: rgb(6 34 43 / 0.1);
 
 	--color-text: #06222b;
-	--color-text-muted: #4a6670;
+	--color-text-body: #183842;
+	--color-text-muted: #43606a;
 	--color-text-on-accent: #fff;
 
 	--color-accent: #087f78;
