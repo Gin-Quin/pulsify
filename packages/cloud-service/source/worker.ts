@@ -11,6 +11,7 @@ import { manageEnvironments } from "./environments.js";
 import { loginEmail } from "./loginEmail.js";
 import { polar, verifyWebhook, type PolarEnv } from "./polar.js";
 import type { Dashboard, Plan, ProjectConfig } from "./Project.js";
+import { studio, studioOrigin } from "./studio.js";
 import { PROJECT_HEADER } from "./Root.js";
 
 export type EmailMessage = {
@@ -225,7 +226,15 @@ async function account(
 	env: ServiceEnv,
 	action: string,
 ): Promise<Response> {
+	const isStudio = action === "studio" || action.startsWith("studio/");
 	const headers = cors(env);
+	if (isStudio) {
+		headers["Access-Control-Allow-Origin"] = studioOrigin(env);
+		headers["Access-Control-Allow-Headers"] = "Content-Type, X-Pulsify-Mode";
+		headers["Cache-Control"] = "no-store";
+		if (request.headers.get("Origin") !== studioOrigin(env))
+			return new Response(null, { status: 403 });
+	}
 	const json = (body: unknown, status = 200) =>
 		Response.json(body, { status, headers });
 	if (request.method === "OPTIONS")
@@ -262,7 +271,7 @@ async function account(
 	)
 		return json({ error: "Forbidden origin" }, 403);
 	const body =
-		request.method === "POST"
+		request.method === "POST" && !isStudio
 			? ((await request.json().catch(() => ({}))) as Record<string, unknown>)
 			: {};
 
@@ -308,6 +317,22 @@ async function account(
 	const stub = session && projectStub(env, session.project);
 	if (!session || !stub || !(await call(stub, "checkSession", session.secret)))
 		return json({ error: "Sign in first" }, 401);
+	if (isStudio) {
+		const response = await studio(
+			request,
+			env,
+			session.project,
+			stub,
+			action,
+		).catch(errorResponse);
+		const merged = new Headers(response.headers);
+		for (const [name, value] of Object.entries(headers))
+			merged.set(name, value);
+		return new Response(response.body, {
+			status: response.status,
+			headers: merged,
+		});
+	}
 	const view = (dashboard: Dashboard | null) =>
 		json({ ...dashboard, url: `${env.API_URL}/${session.project}` });
 

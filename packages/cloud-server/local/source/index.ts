@@ -1,3 +1,5 @@
+import { PROJECT } from "./project.js";
+import { MAX_FRAME_BYTES } from "pulsify-core/protocol";
 import { constants, Database } from "bun:sqlite";
 import type { Server, WebSocketHandler } from "bun";
 import { createHash } from "node:crypto";
@@ -5,6 +7,8 @@ import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import {
 	CLOUD_SUBPROTOCOLS,
+	assertRoot,
+	assertDocumentOf,
 	rootOf as documentRoot,
 	CloudError,
 	welcomeMessage,
@@ -12,6 +16,7 @@ import {
 } from "pulsify-cloud";
 import {
 	CloudRoot,
+	authenticateCloudRequest,
 	errorResponse,
 	jsonResponse,
 	routeCloudRequest,
@@ -59,8 +64,6 @@ export const COMPACT_AFTER_MS = 60_000;
 const COMPACT_STEP_MS = 10;
 /** The longest delay a timer takes. */
 const MAX_TIMER_MS = 2 ** 31 - 1;
-/** A project is a directory: lower case, so that no two share one on a case-insensitive disk. */
-const PROJECT = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
 /**
  * A root as a file name. A root is any text without `/`: it may be `..`, be
@@ -305,6 +308,67 @@ export function createLocalCloud(options: LocalCloudOptions): LocalCloud {
 		return root && peer ? { root, peer } : undefined;
 	};
 
+	// The CLI calls these routes server-to-server. Keep reads and writes on
+	// the same root queue as live WebSockets, even when Studio is a separate process.
+	async function studio(project: string, url: URL, request: Request) {
+		const caller = await authenticateCloudRequest(request, secrets);
+		if (!caller) throw new CloudError("UNAUTHORIZED", "Missing credentials");
+		if (caller.kind !== "admin")
+			throw new CloudError("FORBIDDEN", "Studio requires the API key");
+		if (
+			request.method !== "GET" &&
+			!(request.method === "POST" && url.pathname === "/v1/studio/document")
+		)
+			throw new CloudError("METHOD_NOT_ALLOWED", "Unsupported Studio method");
+		if (url.pathname === "/v1/studio") {
+			const projects = existsSync(directory)
+				? readdirSync(directory, { withFileTypes: true })
+						.filter(
+							(entry) =>
+								entry.isDirectory() &&
+								PROJECT.test(entry.name) &&
+								entry.name !== project,
+						)
+						.map((entry) => entry.name)
+						.sort()
+				: [];
+			return Response.json({ projects: [project, ...projects] });
+		}
+		const list = url.pathname === "/v1/studio/documents";
+		if (!list && url.pathname !== "/v1/studio/document")
+			throw new CloudError("NOT_FOUND", "Unknown Studio action");
+		const name = url.searchParams.get("root");
+		assertRoot(name);
+		const id = url.searchParams.get("docId");
+		if (!list) assertDocumentOf(name, id);
+		if (!existsSync(join(directory, project, rootFileName(name) + ".sqlite")))
+			throw new CloudError("NOT_FOUND", "Unknown root");
+		const root = open(project, name);
+		return hold(root, async () => {
+			await root.meter?.request(() => size(root));
+			if (list) return root.engine.handleRequest("documents", request, caller);
+			let update: Uint8Array | undefined;
+			if (request.method === "POST") {
+				if (request.headers.get("X-Pulsify-Mode") !== "write")
+					throw new CloudError("FORBIDDEN", "Switch to write mode first");
+				if (Number(request.headers.get("Content-Length")) > MAX_FRAME_BYTES)
+					throw new CloudError(
+						"LIMIT_EXCEEDED",
+						"Studio update exceeds the frame limit",
+					);
+				update = new Uint8Array(await request.arrayBuffer());
+				if (
+					update.length > MAX_FRAME_BYTES ||
+					(await root.meter?.frame(update, () => size(root)))
+				)
+					throw new CloudError("LIMIT_EXCEEDED", "Upload limit reached");
+			}
+			const response = await root.engine.studioDocument(id!, update);
+			if (update && response.ok) await root.meter?.settle(size(root));
+			return response;
+		});
+	}
+
 	return {
 		async fetch(request, server) {
 			const url = new URL(request.url);
@@ -316,6 +380,11 @@ export function createLocalCloud(options: LocalCloudOptions): LocalCloud {
 			if (!PROJECT.test(project))
 				return errorResponse(new CloudError("NOT_FOUND", "Unknown project"));
 			url.pathname = `/${path.join("/")}`;
+			if (
+				url.pathname === "/v1/studio" ||
+				url.pathname.startsWith("/v1/studio/")
+			)
+				return studio(project, url, request).catch(errorResponse);
 			const routed = new Request(url, request);
 			const route = await routeCloudRequest(
 				routed,

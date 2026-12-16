@@ -1,3 +1,4 @@
+import type { CloudEnvironment, CloudEnvironmentKeys } from "pulsify-cloud";
 import { Seo } from "~/components/Seo";
 import { useSearchParams } from "@solidjs/router";
 import {
@@ -245,6 +246,7 @@ export default function Dashboard() {
 											</p>
 										</Show>
 
+										<Environments account={current()} />
 										<Card class={styles.panel}>
 											<h2 class={styles.panelTitle}>Project</h2>
 											<p class={cloud.text}>
@@ -531,5 +533,150 @@ function Field(props: {
 			</div>
 			<p class={styles.hint}>{props.hint}</p>
 		</div>
+	);
+}
+
+function Environments(props: { account: Account }) {
+	const [list, setList] = createSignal<CloudEnvironment[]>([]);
+	const [name, setName] = createSignal("");
+	const [busy, setBusy] = createSignal(false);
+	const [error, setError] = createSignal("");
+	const [created, setCreated] = createSignal<CloudEnvironmentKeys>();
+	const studio = import.meta.env.DEV
+		? "http://localhost:5174"
+		: "https://studio.pulsify.cloud";
+	async function run(create = false) {
+		setBusy(true);
+		setError("");
+		try {
+			const { createCloudClient } = await import("pulsify-cloud");
+			const client = createCloudClient({
+				url: props.account.url,
+				credential: props.account.apiKey,
+			});
+			if (create) {
+				const environment = await client.createEnvironment(name().trim());
+				setCreated(environment);
+				setName("");
+				const { id, name: environmentName, url } = environment;
+				setList([...list(), { id, name: environmentName, url }]);
+			} else setList(await client.listEnvironments());
+		} catch (e) {
+			setError(messageOf(e));
+		} finally {
+			setBusy(false);
+		}
+	}
+	onMount(() => void run());
+	return (
+		<Card class={styles.panel}>
+			<h2 class={styles.panelTitle}>Environments</h2>
+			<p class={cloud.text}>
+				Each environment has its own documents, grants and keys. Open Studio to
+				browse its data.
+			</p>
+			<Show when={busy() && !list().length}>
+				<p role="status" class={styles.hint}>
+					Loading environments…
+				</p>
+			</Show>
+			<For each={list()}>
+				{(environment) => (
+					<div class={styles.environment}>
+						<div>
+							<Icon name="branch" />
+							<strong>{environment.name}</strong>
+						</div>
+						<Button
+							variant="outline"
+							size="sm"
+							external
+							href={
+								studio +
+								"/?" +
+								new URLSearchParams({
+									project: props.account.project,
+									environment: environment.id,
+								})
+							}
+							icon="external"
+						>
+							Open Studio
+						</Button>
+					</div>
+				)}
+			</For>
+			<Show when={error()}>
+				<p role="alert" class={styles.error}>
+					{error()}{" "}
+					<button class={styles.tool} onClick={() => void run()}>
+						Reload
+					</button>
+				</p>
+			</Show>
+			<Show
+				when={created()}
+				fallback={
+					<form
+						class={styles.createEnvironment}
+						onSubmit={(event) => {
+							event.preventDefault();
+							if (!busy()) void run(true);
+						}}
+					>
+						<input
+							class={styles.input}
+							placeholder="Environment name, e.g. staging"
+							aria-label="Environment name"
+							required
+							maxLength={63}
+							pattern="[a-z0-9][a-z0-9_\-]{0,62}"
+							value={name()}
+							onInput={(e) => setName(e.currentTarget.value)}
+						/>
+						<Button
+							size="sm"
+							type="submit"
+							disabled={busy() || !name().trim()}
+							icon="plus"
+							iconPosition="start"
+						>
+							Create environment
+						</Button>
+					</form>
+				}
+			>
+				{(env) => (
+					<>
+						<p class={styles.notice}>
+							Save the credentials for {env().name} now. Both secrets are shown
+							only once.
+						</p>
+						<Field
+							label="Cloud URL"
+							value={env().url}
+							hint="Use this URL with the environment’s signed user tokens."
+						/>
+						<Field
+							label="PULSIFY_TOKEN_SECRET"
+							value={env().tokenSecret}
+							secret
+							hint="Keep this signing secret on your backend."
+						/>
+						<Field
+							label="PULSIFY_API_KEY"
+							value={env().apiKey}
+							secret
+							hint="Use this key to manage documents in this environment."
+						/>
+						<div>
+							<Button size="sm" onClick={() => setCreated(undefined)}>
+								I’ve saved the credentials
+							</Button>
+						</div>
+					</>
+				)}
+			</Show>
+		</Card>
 	);
 }

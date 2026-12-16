@@ -4,6 +4,12 @@ import { CodeBlock } from "~/components/CodeBlock";
 const local = `bun add -d pulsify-cloud-server
 bun run pulsify dev              # on port 3345, or --port 4000`;
 
+const studio = `# In a second terminal
+bun run pulsify studio
+bun run pulsify studio dev --definitions ./src/definitions.ts
+bun run pulsify studio staging --url http://127.0.0.1:4000 --port 4100
+bun run pulsify studio --dir ./backup --read-only --no-open`;
+
 const localEnvironment = `# What pulsify dev prints: the three values of the dashboard, for your machine.
 PULSIFY_URL=http://127.0.0.1:3345/dev
 PULSIFY_TOKEN_SECRET=pulsify-dev-token-secret-not-for-production
@@ -43,6 +49,33 @@ export default function CloudLocal() {
 				your own, of at least 32 characters each, set them when you start it:
 			</p>
 			<CodeBlock title="terminal" code={localSecrets} />
+
+			<h2 id="studio">Explore documents with Studio</h2>
+			<p>
+				Run <code>pulsify studio</code> alongside <code>pulsify dev</code>.
+				<a href="/docs/cloud/studio">Studio</a> opens at{" "}
+				<code>http://127.0.0.1:3346</code> without a Cloud account. Select a
+				local project to browse its roots and documents. Each project has its
+				own data.
+			</p>
+			<CodeBlock title="terminal" code={studio} />
+			<p>
+				Studio uses <code>PULSIFY_URL</code> and <code>PULSIFY_API_KEY</code>{" "}
+				from your terminal. Use <code>--url</code> to choose a local server and{" "}
+				<code>--port</code> to change the Studio port. With no configured URL
+				and no server on port 3345, Studio opens <code>.pulsify</code>. Use{" "}
+				<code>--dir</code> only with a stopped server's data directory.
+			</p>
+			<p>
+				To inspect typed documents, pass a trusted JavaScript or TypeScript
+				module exporting your materialized definitions to{" "}
+				<code>--definitions</code>. Studio starts in read mode. Switch to write
+				mode to preview a change or migration before saving. Use{" "}
+				<code>--read-only</code> to prevent writes through Studio. Run{" "}
+				<code>pulsify studio --help</code> for all options. Use{" "}
+				<code>--no-open</code> to keep the browser closed and{" "}
+				<code>--port 0</code> to pick a free port.
+			</p>
 
 			<h2>Storage and options</h2>
 			<p>

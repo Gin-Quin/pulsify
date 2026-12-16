@@ -1,0 +1,19 @@
+{
+	"compilerOptions": {
+		"target": "ESNext",
+		"module": "ESNext",
+		"moduleResolution": "bundler",
+		"jsx": "preserve",
+		"jsxImportSource": "solid-js",
+		"strict": true,
+		"noEmit": true,
+		"isolatedModules": true,
+		"skipLibCheck": true,
+		"types": ["vite/client"],
+		"paths": {
+			"pulsify-core": ["../pulse/source/index.ts"],
+			"pulsify-core/protocol": ["../pulse/source/protocol.ts"]
+		}
+	},
+	"include": ["src", "vite.config.ts"]
+}

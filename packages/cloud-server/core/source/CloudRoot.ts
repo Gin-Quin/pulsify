@@ -9,6 +9,7 @@ import {
 	PulseError,
 	relayPresenceFrame,
 	streamStoreMessage,
+	type StoreRelayBroadcast,
 } from "pulsify-core/protocol";
 import {
 	ANY_SUBJECT,
@@ -696,8 +697,82 @@ export class CloudRoot {
 			{ docId, readOnly: !canWrite(role), protocolVersion: peer.envelope },
 		);
 		for await (const frame of result.responses) safely(() => peer.send(frame));
-		const { broadcast } = result;
-		if (!broadcast) return;
+		if (result.broadcast) this.broadcast(docId, result.broadcast, peer.id);
+	}
+
+	/** A project owner reads an isolated copy or sends one conditional Studio update.
+	 * The host authenticates the owner. Never exposed as a public cloud action. */
+	studioDocument(docId: string, update?: Uint8Array): Promise<Response> {
+		return this.run(async () => {
+			assertDocumentOf(this.root, docId);
+			const store = this.storage.patches;
+			if (await this.storage.isDeleted(docId))
+				throw new CloudError("NOT_FOUND", "Document deleted");
+			const vv = await store.vector(docId);
+			if (!vv.length) throw new CloudError("NOT_FOUND", "Document not found");
+			if (!update) {
+				const read = await streamStoreMessage(
+					store,
+					encodeMessage({ kind: 1, docId, requestId: 1, vv: [] }),
+					{ docId, readOnly: true },
+				);
+				const parts: Uint8Array<ArrayBuffer>[] = [];
+				let size = 0;
+				for await (const frame of read.responses) {
+					size += frame.length;
+					if (size > 32 * 1024 * 1024)
+						throw new CloudError(
+							"LIMIT_EXCEEDED",
+							"This document exceeds the Studio read limit of 32 MiB",
+						);
+					const length = new Uint8Array(4);
+					new DataView(length.buffer).setUint32(0, frame.length);
+					parts.push(length, frame);
+				}
+				return new Response(
+					new Blob(parts, { type: "application/octet-stream" }),
+				);
+			}
+			// The vector is the one Studio read. Check and append on the same queue as sockets.
+			let input;
+			try {
+				input = decodeMessage(update);
+			} catch {
+				throw new CloudError("BAD_REQUEST", "Invalid Studio update");
+			}
+
+			if (input.kind !== 4 || input.docId !== docId || !input.rows.length)
+				throw new CloudError(
+					"BAD_REQUEST",
+					"Expected an update for this document",
+				);
+			if (JSON.stringify(input.vv) !== JSON.stringify(vv))
+				return jsonResponse(
+					{ error: "The document has changed. Refresh before saving." },
+					409,
+				);
+			const written = await streamStoreMessage(
+				this.storage.receivedFrom("pulsify-studio"),
+				update,
+				{ docId },
+			);
+			for await (const response of written.responses) {
+				const message = decodeMessage(response);
+				if (message.kind === 6)
+					throw new CloudError("BAD_REQUEST", message.message);
+			}
+			if (!written.broadcast)
+				throw new CloudError("BAD_REQUEST", "No new changes");
+			this.broadcast(docId, written.broadcast);
+			return jsonResponse({ saved: true });
+		});
+	}
+
+	private broadcast(
+		docId: string,
+		broadcast: StoreRelayBroadcast,
+		sender?: string,
+	) {
 		// Persisted: every other session gets the rows, whatever one of them
 		// does. Frames are made once per envelope, in bounded chunks: an upload
 		// that fit grouped (envelope 2) may not fit one envelope 1 frame.
@@ -723,9 +798,9 @@ export class CloudRoot {
 		};
 		// ponytail: scans every session and watch of the root per upload; index
 		// them by document and prefix if roots get thousands of sessions.
-		const delivered = new Set<string>([peer.id]);
+		const delivered = new Set<string>(sender ? [sender] : []);
 		for (const [connection, documents] of this.subscriptions) {
-			if (connection === peer.id || !documents.has(docId)) continue;
+			if (connection === sender || !documents.has(docId)) continue;
 			delivered.add(connection);
 			const other = this.peers.get(connection);
 			if (other) deliver(other);

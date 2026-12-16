@@ -9,6 +9,7 @@ License: [FSL-1.1-ALv2](LICENSE.md), like the cloud server it wraps.
 ```text
 /<project>/v1/…     the Pulsify Cloud protocol (docs/CLOUD.md), with the project's secrets and roots
 /account/…          the dashboard's API: login links and codes, secrets, checkout, billing portal, deletion
+/account/studio/…   Studio exploration and conditional writes using the project owner's session
 /polar/webhook      Polar's customer.state_changed sets a project's plan
 /health             { "ok": true }
 ```

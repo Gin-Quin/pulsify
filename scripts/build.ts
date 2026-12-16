@@ -1,4 +1,4 @@
-import { rm } from "node:fs/promises";
+import { cp, rm } from "node:fs/promises";
 const root = new URL("../", import.meta.url).pathname;
 const outdir = `${root}packages/pulse/dist`;
 await rm(outdir, { recursive: true, force: true });
@@ -118,3 +118,17 @@ for (const name of [
 		JSON.stringify({ package: name, bytes: adapter.outputs[0]!.size }),
 	);
 }
+
+// The installed CLI serves the same static Studio app offline, including its
+// inspector worker. It needs no Vite installation in the consumer project.
+const studio = Bun.spawn(["bun", "run", "build:studio"], {
+	cwd: root,
+	stdout: "inherit",
+	stderr: "inherit",
+});
+if ((await studio.exited) !== 0) throw Error("Studio build failed");
+await cp(
+	root + "packages/studio/dist",
+	root + "packages/cloud-server/dist/studio",
+	{ recursive: true },
+);

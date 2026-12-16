@@ -280,7 +280,7 @@ export class PulsifyCloudRoot {
 	}
 
 	/** The engine survives hibernation only in storage; rebuild it on wake. */
-	private root(name: string): CloudRoot {
+	protected root(name: string): CloudRoot {
 		this.engine ??= new CloudRoot(name, this.rootStorage(), {
 			get: (id) => {
 				const socket = this.state.getWebSockets(id)[0];

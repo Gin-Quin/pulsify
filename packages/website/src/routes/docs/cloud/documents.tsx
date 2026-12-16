@@ -98,6 +98,11 @@ export default function CloudDocuments() {
 			/>
 			<h1>Managing documents</h1>
 			<p>
+				To browse the data in your browser, open{" "}
+				<a href="/docs/cloud/studio">Pulsify Studio</a> from the dashboard.
+				Choose an environment to inspect its documents, schemas and history.
+			</p>
+			<p>
 				Use <code>createCloudClient</code> on your backend to browse document
 				IDs, manage environments and control access. Keep API keys and token
 				secrets on the server.

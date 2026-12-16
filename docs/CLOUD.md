@@ -89,6 +89,33 @@ it is in memory while it has sockets or waits to compact or expire, and
 of the alarm. The timer does not survive the process: a root that was waiting
 when the server stopped compacts or expires after its next socket closes.
 
+## Pulsify Studio
+
+Studio uses HTTP to inspect an existing document without subscribing or
+running migrations on open. The hosted app uses the dashboard session under
+`/account/studio`. Requests include the project ID and environment ID. The
+[Studio API reference](../packages/studio/README.md#api-and-deployment)
+lists the routes, parameters and response format.
+
+For [local development](../packages/cloud-server/README.md#local-studio),
+the CLI serves the app on loopback and keeps the API key in its process.
+It maps the project selector to the local server's project prefix and
+uses these API-key routes in addition to `GET /v1/roots`.
+
+| Request under `/<project>` | Result |
+| --- | --- |
+| `GET /v1/studio` | Selected project and other local project names in `projects` |
+| `GET /v1/studio/documents?root=…&after=…` | A page of stored document IDs, with optional cursor |
+| `GET /v1/studio/document?root=…&docId=…` | Length-prefixed sync frames for one document |
+| `POST /v1/studio/document?root=…&docId=…` | Conditional update for that document |
+
+Each frame in a read has a four-byte big-endian length. The write body is
+one update frame carrying the version vector from the read. Studio sends
+the `X-Pulsify-Mode` header with value `write`. The root compares the vector
+and appends the rows on its normal queue. A conflict returns HTTP 409.
+A successful update is broadcast to subscribed clients. These routes leave
+the Cloud WebSocket protocol and wire format unchanged.
+
 ## Roots
 
 A document belongs to the root named by the part of its ID before the first

@@ -105,6 +105,7 @@ const config :Workerd.Config = (
 }
 
 type Backend = {
+	session?: string;
 	url: string;
 	tokenSecret: string;
 	apiKey: string;
@@ -213,6 +214,7 @@ const config :Workerd.Config = (
 	).json()) as Backend & { tokenSecret: string; apiKey: string };
 	return {
 		url: dashboard.url,
+		session: cookie,
 		tokenSecret: dashboard.tokenSecret,
 		apiKey: dashboard.apiKey,
 		usage: async () =>
@@ -266,6 +268,7 @@ try {
 				PULSIFY_TOKEN_SECRET: backend.tokenSecret,
 				PULSIFY_API_KEY: backend.apiKey,
 				PULSIFY_CLOUD_URL: url,
+				PULSIFY_TEST_SESSION: backend.session,
 				PULSIFY_CLOUD_BACKEND:
 					values.backend === "service" ? "Pulsify Cloud service" : "Cloudflare",
 				// workerd evicts a Durable Object whose sockets hibernate after 10 s.

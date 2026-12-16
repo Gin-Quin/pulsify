@@ -2,6 +2,14 @@
 
 All notable changes to Pulsify are documented in this file.
 
+## [Unreleased]
+
+### Pulsify Studio
+
+- Open Studio from the Cloud dashboard to browse documents by environment. The dashboard can also create environments and display their credentials once.
+- Inspect the stored schema, tree, JSON and retained history. Load the application's definitions locally to preview schema-checked edits and migrations. Studio starts in read mode and rejects stale writes.
+- Run `pulsify studio [project]` with a local Cloud server or open a stopped server's SQLite directory with `--dir`. The CLI bundles the web app and supports enforced read-only access with `--read-only`.
+
 ## [21.1.0]
 
 ### Pulsify Cloud

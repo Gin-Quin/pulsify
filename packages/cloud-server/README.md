@@ -65,6 +65,46 @@ const cloud = createLocalCloud({ directory: ".pulsify", secrets });
 Bun.serve({ fetch: cloud.fetch, websocket: cloud.websocket });
 ```
 
+## Local Studio
+
+Start `pulsify dev`, then open a second terminal in the same project.
+
+```sh
+bun run pulsify studio
+bun run pulsify studio dev --definitions ./src/definitions.ts
+bun run pulsify studio staging --url http://127.0.0.1:4000 --port 4100
+bun run pulsify studio --dir ./backup --read-only --no-open
+```
+
+Studio runs on http://127.0.0.1:3346. The CLI includes the web app and its
+worker. No dashboard account, Vite installation or Internet connection is
+required. Each local project is an independent namespace in the selector.
+The same document ID can have different values in `dev` and `staging`.
+
+| Option | Default and behavior |
+| --- | --- |
+| `[project]`, `--project`, `--environment` | Select the project from the URL or `dev`. A name overrides the URL's project. |
+| `--url` | Address of the running local Cloud. Defaults to `PULSIFY_URL` or `http://127.0.0.1:3345`. |
+| `--dir` | Open the parent directory of a **stopped** local Cloud, such as `.pulsify`. Ignores `PULSIFY_URL`. Cannot be combined with `--url`. |
+| `--definitions` | Bundle a trusted JS or TS entry point exporting materialized Pulsify definitions, including migration chains. |
+| `--read-only` | Disable writes and migrations in the interface and the CLI's HTTP server. |
+| `--host` | Loopback address. Defaults to `127.0.0.1`. |
+| `--port`, `-p` | Studio port, default 3346. Use 0 for an available port. |
+| `--open`, `--no-open` | Open the browser automatically in interactive terminals or override that behavior. |
+| `--help`, `-h` | Show usage and examples. |
+
+Without an explicit URL or directory, if nothing is listening on port 3345,
+Studio opens `.pulsify` in the current directory. Use `--url` for a server
+running on another port. Use the same version of `pulsify-cloud-server` for
+both commands. If the running server has a custom key, set `PULSIFY_API_KEY`
+in the Studio terminal. The key stays in the CLI process.
+
+Studio starts in read mode. To decode typed documents, use `--definitions`
+or import the [definitions bundle](../studio/README.md#connect-your-schemas)
+from the sidebar. Only load trusted code. The module runs in a local worker.
+When write mode is enabled, Studio previews edits and migrations, rejects
+stale saves and sends confirmed updates to connected clients.
+
 ## Building a backend
 
 - `routeCloudRequest(request, secrets)`: the stateless gateway (routing,

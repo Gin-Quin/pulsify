@@ -39,6 +39,7 @@ export const docsNav: readonly DocsEntry[] = [
 			{ href: "/docs/cloud", title: "How it works" },
 			{ href: "/docs/cloud/authentication", title: "Authentication" },
 			{ href: "/docs/cloud/tutorial", title: "Tutorial: a notes app" },
+			{ href: "/docs/cloud/studio", title: "Pulsify Studio" },
 			{ href: "/docs/cloud/local", title: "Local development" },
 			{ href: "/docs/cloud/connections", title: "Connections" },
 			{ href: "/docs/cloud/documents", title: "Managing documents" },

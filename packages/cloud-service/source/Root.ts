@@ -1,3 +1,4 @@
+import { MAX_FRAME_BYTES } from "pulsify-core/protocol";
 import { CloudError } from "pulsify-cloud";
 import { errorResponse, type CloudRootSize } from "pulsify-cloud-server";
 import {
@@ -10,6 +11,7 @@ import { call, first, type DurableNamespace } from "./durable.js";
 import { RootMeter } from "./meter.js";
 import { PURGE_ACTION, type RootStatus } from "./Project.js";
 
+export const STUDIO_ACTION = "studio";
 /** Set by the gateway on every request it forwards to a root. */
 export const PROJECT_HEADER = "x-pulsify-project";
 
@@ -73,6 +75,31 @@ export class PulsifyRoot extends PulsifyCloudRoot {
 					"The project reached its plan's connection limit",
 				),
 			);
+		if (action === STUDIO_ACTION) {
+			try {
+				const docId = new URL(request.url).searchParams.get("docId") ?? "";
+				if (Number(request.headers.get("Content-Length")) > MAX_FRAME_BYTES)
+					throw new CloudError(
+						"LIMIT_EXCEEDED",
+						"Studio update exceeds the frame limit",
+					);
+				const update =
+					request.method === "POST"
+						? new Uint8Array(await request.arrayBuffer())
+						: undefined;
+				if (
+					update &&
+					(update.length > MAX_FRAME_BYTES ||
+						(await meter?.frame(update, () => this.size())))
+				)
+					throw new CloudError("LIMIT_EXCEEDED", "Upload limit reached");
+				const response = await this.root(name).studioDocument(docId, update);
+				if (update && response.ok) await meter?.settle(this.size());
+				return response;
+			} catch (error) {
+				return errorResponse(error);
+			}
+		}
 		return super.fetch(request);
 	}
 
