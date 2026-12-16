@@ -2,7 +2,7 @@
 
 All notable changes to Pulsify are documented in this file.
 
-## [Unreleased]
+## [21.2.0]
 
 ### Pulsify Studio
 
@@ -10,6 +10,8 @@ All notable changes to Pulsify are documented in this file.
 - Inspect the stored schema, tree, JSON and retained history. Load the application's definitions locally to preview schema-checked edits and migrations. Studio starts in read mode and rejects stale writes.
 - Run `pulsify studio [project]` with a local Cloud server or open a stopped server's SQLite directory with `--dir`. The CLI bundles the web app and supports enforced read-only access with `--read-only`.
 - Click a field name or value in the tree to copy it. Rich text values open a formatted preview. Sub-document fields link to the child document.
+
+Pulsify 21.2 keeps the wire format and synchronization behavior of 21.0.
 
 ## [21.1.0]
 
