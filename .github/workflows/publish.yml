@@ -39,8 +39,26 @@ jobs:
               if package["version"] != sys.argv[1]:
                   sys.exit(f"::error::{manifest} must use release version {sys.argv[1]}.")
           PY
-  npm:
+  service:
     needs: validate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+      - run: bun test packages/cloud-service/tests
+      - run: bun run test:cloud --backend service
+      - name: Deploy the Pulsify Cloud API
+        run: bun run deploy:service
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      - name: Check the deployed API
+        run: curl --fail --silent --show-error --retry 5 https://api.pulsify.cloud/health | jq -e '.ok == true'
+  npm:
+    needs: service
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -69,7 +87,7 @@ jobs:
             fi
           done
   crates:
-    needs: validate
+    needs: service
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -114,7 +132,7 @@ jobs:
             esac
           done
   website:
-    needs: validate
+    needs: service
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

@@ -9,7 +9,7 @@ import type { CloudCredential } from "./client.js";
 import { CloudError, isCloudErrorCode } from "./errors.js";
 import { rootOf } from "./ids.js";
 import type { CloudGrant } from "./roles.js";
-import { cloudPath, type CloudAction } from "./wire.js";
+import { CLOUD_ROOTS_PATH, cloudPath, type CloudAction } from "./wire.js";
 
 /** Storage and connections of one root, from `usage` with the API key. */
 export type CloudRootUsage = {
@@ -81,7 +81,42 @@ export type CloudClientOptions = {
 	credential: CloudCredential;
 	fetch?: typeof fetch;
 };
+/** A hosted environment. Its ID and connector URL survive renaming and key rotation. */
+export type CloudEnvironment = { id: string; name: string; url: string };
+/** Returned only on creation and rotation. Keep both secrets on the backend. */
+export type CloudEnvironmentKeys = CloudEnvironment & {
+	apiKey: string;
+	tokenSecret: string;
+};
+export type CloudListOptions = {
+	/** Resume after the previous page's last ID (`next`). */
+	after?: string;
+	/** IDs per page, from 1 to 1000. Defaults to 100. */
+	limit?: number;
+};
+export type CloudRootsPage = { roots: string[]; next?: string };
+export type CloudDocumentsPage = { documents: string[]; next?: string };
+
+function listQuery({ after, limit }: CloudListOptions = {}) {
+	return { after, limit: limit === undefined ? undefined : String(limit) };
+}
+
 export type CloudClient = {
+	/** Hosted service, project key only. Includes the original production environment. */
+	listEnvironments(): Promise<CloudEnvironment[]>;
+	createEnvironment(name: string): Promise<CloudEnvironmentKeys>;
+	renameEnvironment(id: string, name: string): Promise<CloudEnvironment>;
+	/** Replace both credentials for a non-production environment. */
+	rotateEnvironmentKeys(id: string): Promise<CloudEnvironmentKeys>;
+	/** Permanently erase a non-production environment and all its data in the background. */
+	deleteEnvironment(id: string): Promise<boolean>;
+	/** Known roots of the project, including possibly empty ones (API key only). */
+	listRoots(options?: CloudListOptions): Promise<CloudRootsPage>;
+	/** Live document IDs in the root, including the root itself if stored (API key only). */
+	listDocuments(
+		root: string,
+		options?: CloudListOptions,
+	): Promise<CloudDocumentsPage>;
 	grants(
 		root: string,
 		filter?: { subject?: string; prefix?: string },
@@ -151,12 +186,11 @@ export type CloudClient = {
 	authors(docId: string): Promise<CloudAuthors>;
 };
 
-/** The management API of a deployment, identical on every backend. */
+/** The management API of a deployment. Environments require the hosted service. */
 export function createCloudClient(options: CloudClientOptions): CloudClient {
 	const base = options.url.replace(/^ws(s?):/, "http$1:").replace(/\/+$/, "");
 	const send = async (
-		root: string,
-		action: Exclude<CloudAction, "connect">,
+		path: string,
 		init: {
 			method: string;
 			query?: Record<string, string | undefined>;
@@ -167,7 +201,7 @@ export function createCloudClient(options: CloudClientOptions): CloudClient {
 			typeof options.credential === "function"
 				? await options.credential()
 				: options.credential;
-		const url = new URL(`${base}${cloudPath(root, action)}`);
+		const url = new URL(`${base}${path}`);
 		for (const [name, value] of Object.entries(init.query ?? {}))
 			if (value !== undefined) url.searchParams.set(name, value);
 		const response = await (options.fetch ?? fetch)(url, {
@@ -193,9 +227,59 @@ export function createCloudClient(options: CloudClientOptions): CloudClient {
 		}
 		return response;
 	};
-	const request = async <T>(...input: Parameters<typeof send>): Promise<T> =>
-		(await (await send(...input)).json().catch(() => undefined)) as T;
+	const json = async <T>(
+		path: string,
+		init: Parameters<typeof send>[1],
+	): Promise<T> => {
+		const response = await send(path, init);
+		return (await response.json()) as T;
+	};
+	const request = <T>(
+		root: string,
+		action: Exclude<CloudAction, "connect">,
+		init: Parameters<typeof send>[1],
+	) => json<T>(cloudPath(root, action), init);
+	const environments = "/v1/environments";
 	return {
+		listEnvironments: async () =>
+			(
+				await json<{ environments: CloudEnvironment[] }>(environments, {
+					method: "GET",
+				})
+			).environments,
+		createEnvironment: (name) =>
+			json<CloudEnvironmentKeys>(environments, {
+				method: "POST",
+				body: { name },
+			}),
+		renameEnvironment: (id, name) =>
+			json<CloudEnvironment>(environments, {
+				method: "PUT",
+				query: { id },
+				body: { name },
+			}),
+		rotateEnvironmentKeys: (id) =>
+			json<CloudEnvironmentKeys>(environments + "/rotate", {
+				method: "POST",
+				query: { id },
+			}),
+		deleteEnvironment: async (id) =>
+			(
+				await json<{ removed: boolean }>(environments, {
+					method: "DELETE",
+					query: { id },
+				})
+			).removed,
+		listRoots: (options) =>
+			json<CloudRootsPage>(CLOUD_ROOTS_PATH, {
+				method: "GET",
+				query: listQuery(options),
+			}),
+		listDocuments: (root, options) =>
+			request<CloudDocumentsPage>(root, "documents", {
+				method: "GET",
+				query: listQuery(options),
+			}),
 		grants: async (root, filter = {}) =>
 			(
 				await request<{ grants: CloudGrant[] }>(root, "grants", {
@@ -243,7 +327,7 @@ export function createCloudClient(options: CloudClientOptions): CloudClient {
 				)
 			).snapshots,
 		loadSnapshot: async (definition, docId, id) => {
-			const response = await send(rootOf(docId), "snapshots", {
+			const response = await send(cloudPath(rootOf(docId), "snapshots"), {
 				method: "GET",
 				query: { docId, id },
 			});

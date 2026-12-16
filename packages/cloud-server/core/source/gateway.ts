@@ -1,5 +1,6 @@
 import {
 	CLOUD_HEALTH_PATH,
+	CLOUD_ROOTS_PATH,
 	CloudError,
 	parseCloudPath,
 	readSubprotocols,
@@ -11,7 +12,12 @@ import {
 	type CloudCaller,
 	type CloudSecrets,
 } from "./auth.js";
-import { errorResponse, jsonResponse, preflightResponse } from "./http.js";
+import {
+	errorResponse,
+	jsonResponse,
+	listPage,
+	preflightResponse,
+} from "./http.js";
 
 export type CloudRoute =
 	| { type: "response"; response: Response }
@@ -31,6 +37,7 @@ export type CloudRoute =
 export async function routeCloudRequest(
 	request: Request,
 	secrets: CloudSecrets,
+	listRoots?: (after: string, count: number) => Promise<string[]>,
 ): Promise<CloudRoute> {
 	try {
 		const url = new URL(request.url);
@@ -38,6 +45,21 @@ export async function routeCloudRequest(
 			return { type: "response", response: preflightResponse() };
 		if (url.pathname === CLOUD_HEALTH_PATH)
 			return { type: "response", response: jsonResponse({ ok: true }) };
+		if (
+			url.pathname === CLOUD_ROOTS_PATH ||
+			url.pathname === CLOUD_ROOTS_PATH + "/"
+		) {
+			const caller = await authenticateCloudRequest(request, secrets);
+			if (!caller) throw new CloudError("UNAUTHORIZED", "Missing credentials");
+			if (caller.kind !== "admin")
+				throw new CloudError("FORBIDDEN", "Listing roots requires the API key");
+			if (request.method !== "GET")
+				throw new CloudError("METHOD_NOT_ALLOWED", "Use GET");
+			if (!listRoots)
+				throw new CloudError("NOT_FOUND", "This host has no root directory");
+			const { ids: roots, next } = await listPage(url, listRoots);
+			return { type: "response", response: jsonResponse({ roots, next }) };
+		}
 		const path = parseCloudPath(url.pathname);
 		if (!path) throw new CloudError("NOT_FOUND", "Unknown route");
 		if (path.action === "connect") {

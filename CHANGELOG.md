@@ -2,6 +2,16 @@
 
 All notable changes to Pulsify are documented in this file.
 
+## [21.1.0]
+
+### Pulsify Cloud
+
+- Added paginated `listRoots()` and `listDocuments(root)` to the management API. The API key selects the environment. Results contain IDs only.
+- Added hosted environments with independent document namespaces, API keys and token secrets. Existing URLs, credentials and data stay in production. Project owners can list, create, rename, rotate credentials and delete environments.
+- The release workflow tests and deploys the Cloud API before publishing the SDK and website.
+
+Pulsify 21.1 keeps the wire format and synchronization behavior of 21.0.
+
 ## [21.0.0]
 
 ### Protocol & Sync

@@ -44,11 +44,14 @@ export class PulsifyRoot extends PulsifyCloudRoot {
 		if (action === PURGE_ACTION) return this.purge();
 		if (this.purged)
 			return errorResponse(new CloudError("NOT_FOUND", "Unknown project"));
-		const project = request.headers.get(PROJECT_HEADER);
-		const root = decodeURIComponent(
+		const [project, environment] = (
+			request.headers.get(PROJECT_HEADER) ?? ""
+		).split("/");
+		const name = decodeURIComponent(
 			request.headers.get(ROOT_HEADERS.root) ?? "",
 		);
-		if (project && root && !this.identity()) {
+		if (project && name && !this.identity()) {
+			const root = environment ? `${environment}/${name}` : name;
 			// Created here, not on wake: a deleted root must stay without storage.
 			this.durable.storage.sql.exec(
 				"CREATE TABLE IF NOT EXISTS pulsify_service (project TEXT NOT NULL, root TEXT NOT NULL)",

@@ -15,6 +15,8 @@ type DurableObjectNamespaceLike = {
 export type PulsifyCloudEnv = {
 	/** Durable Object binding of the `PulsifyCloudRoot` class. */
 	PULSIFY_ROOTS: DurableObjectNamespaceLike;
+	/** Optional project directory. Return up to count roots in order, strictly after the cursor. */
+	PULSIFY_LIST_ROOTS?: (after: string, count: number) => Promise<string[]>;
 	/** HS256 secret shared with the backend that signs user tokens. */
 	PULSIFY_TOKEN_SECRET: string;
 	/** Server-to-server key for the management API. */
@@ -40,10 +42,14 @@ export async function handleCloudRequest(
 		return errorResponse(
 			new CloudError("UNAVAILABLE", "Pulsify Cloud is not configured"),
 		);
-	const route = await routeCloudRequest(request, {
-		tokenSecret: env.PULSIFY_TOKEN_SECRET,
-		apiKey: env.PULSIFY_API_KEY,
-	});
+	const route = await routeCloudRequest(
+		request,
+		{
+			tokenSecret: env.PULSIFY_TOKEN_SECRET,
+			apiKey: env.PULSIFY_API_KEY,
+		},
+		env.PULSIFY_LIST_ROOTS,
+	);
 	if (route.type === "response") return route.response;
 	const namespace =
 		env.PULSIFY_JURISDICTION && env.PULSIFY_ROOTS.jurisdiction

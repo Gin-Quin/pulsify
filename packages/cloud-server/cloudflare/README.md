@@ -36,3 +36,13 @@ serves other paths. Set `PULSIFY_JURISDICTION` (for example `eu`) before the
 first deployment to keep every root in a jurisdiction.
 
 Test against real Durable Objects with `bun run test:cloud --backend cloudflare`.
+
+## Listing roots
+
+`listDocuments(root)` reads IDs from that root's SQLite storage. To expose
+`listRoots()` in a standalone Worker, pass your directory function in
+`handleCloudRequest(request, { ...env, PULSIFY_LIST_ROOTS: listRoots })`.
+It receives `(after: string, count: number)` and returns a `Promise<string[]>`
+of up to `count` ordered root IDs strictly after `after` (initially empty).
+The gateway verifies the API key and asks for one extra ID to detect the
+last page. Without a directory this route answers `NOT_FOUND`.

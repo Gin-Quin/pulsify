@@ -1,7 +1,13 @@
 import { CloudError } from "pulsify-cloud";
-import { errorResponse, jsonResponse } from "pulsify-cloud-server";
+import {
+	errorResponse,
+	jsonResponse,
+	readCredential,
+	type CloudSecrets,
+} from "pulsify-cloud-server";
 import { handleCloudRequest } from "pulsify-cloud-server/cloudflare";
 import { call, type DurableNamespace, type DurableStub } from "./durable.js";
+import { manageEnvironments } from "./environments.js";
 import { loginEmail } from "./loginEmail.js";
 import { polar, verifyWebhook, type PolarEnv } from "./polar.js";
 import type { Dashboard, Plan, ProjectConfig } from "./Project.js";
@@ -106,19 +112,42 @@ async function tenant(
 	project: string,
 	path: string,
 ): Promise<Response> {
-	const config = await projectConfig(env, project);
+	const stub = projectStub(env, project);
+	if (path === "/v1/environments" || path === "/v1/environments/rotate")
+		return manageEnvironments(
+			request,
+			stub,
+			`${env.API_URL}/${project}`,
+			path.endsWith("/rotate"),
+		);
+	// An API key selects the environment at the project URL. User tokens
+	// use its connector URL. Both are verified with that environment's secrets.
+	const scoped = /^\/env\/([\w-]{16})(\/v1\/.*)$/.exec(path);
+	if (scoped) path = scoped[2]!;
+	const environment =
+		scoped?.[1] ??
+		/^pe_([\w-]{16})_/.exec(readCredential(request) ?? "")?.[1] ??
+		"";
+	const config = environment
+		? await call<CloudSecrets | null>(stub, "environmentConfig", environment)
+		: await projectConfig(env, project);
 	if (!config)
-		return errorResponse(new CloudError("NOT_FOUND", "Unknown project"));
+		return errorResponse(
+			environment
+				? new CloudError("UNAUTHORIZED", "Unknown environment")
+				: new CloudError("NOT_FOUND", "Unknown project"),
+		);
+	const namespace = environment ? project + "/" + environment : project;
 	const url = new URL(request.url);
 	url.pathname = path;
 	const roots: DurableNamespace = {
-		idFromName: (root) => env.ROOTS.idFromName(`${project}/${root}`),
+		idFromName: (root) => env.ROOTS.idFromName(`${namespace}/${root}`),
 		get: (id) => {
 			const stub = env.ROOTS.get(id);
 			return {
 				fetch(forwarded) {
 					const headers = new Headers(forwarded.headers);
-					headers.set(PROJECT_HEADER, project);
+					headers.set(PROJECT_HEADER, namespace);
 					return stub.fetch(new Request(forwarded, { headers }));
 				},
 			};
@@ -126,6 +155,8 @@ async function tenant(
 	};
 	return handleCloudRequest(new Request(url, request), {
 		PULSIFY_ROOTS: roots,
+		PULSIFY_LIST_ROOTS: (after, count) =>
+			call<string[]>(stub, "listRoots", after, count, environment),
 		PULSIFY_TOKEN_SECRET: config.tokenSecret,
 		PULSIFY_API_KEY: config.apiKey,
 	});
@@ -402,7 +433,7 @@ export async function handleServiceRequest(
 			return await tenant(request, env, first, `/${rest.join("/")}`);
 		return errorResponse(new CloudError("NOT_FOUND", "Unknown route"));
 	} catch (error) {
-		console.error(error);
+		if (!(error instanceof CloudError)) console.error(error);
 		return errorResponse(error);
 	}
 }

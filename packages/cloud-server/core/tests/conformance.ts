@@ -313,6 +313,41 @@ export function describeCloudBackend(
 			});
 		});
 
+		test("only the API key can page through live document IDs, without changing subscriptions", async () => {
+			const { root, first, second } = await seed("listing");
+			const api = admin();
+			const children = [first.id, second.id].sort();
+			const page = await api.listDocuments(root, { limit: 1 });
+			expect(page).toEqual({ documents: [root], next: root });
+			expect(await api.listDocuments(root, { after: root, limit: 2 })).toEqual({
+				documents: children,
+			});
+			await expect(userApi("alice").listDocuments(root)).rejects.toMatchObject({
+				code: "FORBIDDEN",
+			});
+			for (const options of [
+				{ limit: 0 },
+				{ limit: 1001 },
+				{ limit: 1.5 },
+				{ after: "another/id" },
+			])
+				await expect(api.listDocuments(root, options)).rejects.toMatchObject({
+					code: "BAD_REQUEST",
+				});
+			const response = await fetch(
+				`${backend().url}${cloudPath(root, "documents")}?docId=${encodeURIComponent(root)}`,
+				{ headers: { Authorization: `Bearer ${backend().apiKey}` } },
+			);
+			expect(response.status).toBe(200);
+			expect((await api.usage(root)).connections).toBe(1);
+			await api.deleteDocument(first.id);
+			expect(await api.listDocuments(root)).toEqual({
+				documents: [root, second.id],
+			});
+			await api.deleteDocument(root);
+			expect(await api.listDocuments(root)).toEqual({ documents: [] });
+		});
+
 		test("multiplexes a root and its sub-documents over one socket", async () => {
 			const { root, a, first, second } = await seed("tree");
 			expect(a.connector.connections).toHaveLength(1);

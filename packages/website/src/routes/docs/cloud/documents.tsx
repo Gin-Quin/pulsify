@@ -1,11 +1,39 @@
 import { Seo } from "~/components/Seo";
 import { CodeBlock } from "~/components/CodeBlock";
 
+const environments = `import { createCloudClient, signCloudToken } from "pulsify-cloud";
+
+const project = createCloudClient({ url, credential: process.env.PULSIFY_API_KEY! });
+// Provision once. Store both returned secrets on the backend.
+const dev = await project.createEnvironment("dev");
+const cloud = createCloudClient({ url, credential: dev.apiKey });
+await cloud.grant({ subject: "alice", prefix: "alice", role: "owner" });
+
+// After Alice signs in, send only dev.url and this token to her browser.
+const token = await signCloudToken({ subject: "alice" }, dev.tokenSecret);`;
+
+const listing = `import { createCloudClient } from "pulsify-cloud";
+
+const cloud = createCloudClient({ url, credential: process.env.DEV_API_KEY! });
+let afterRoot: string | undefined;
+do {
+  const page = await cloud.listRoots({ after: afterRoot });
+  for (const root of page.roots) {
+    let after: string | undefined;
+    do {
+      const docs = await cloud.listDocuments(root, { after, limit: 100 });
+      for (const id of docs.documents) console.log(id);
+      after = docs.next;
+    } while (after);
+  }
+  afterRoot = page.next;
+} while (afterRoot);`;
+
 const deletion = `import { createCloudClient } from "pulsify-cloud";
 
 const cloud = createCloudClient({ url, credential: process.env.PULSIFY_API_KEY! });
 await cloud.deleteDocument("alice/notes/n1"); // the note, its sub-documents, their grants
-await cloud.deleteDocument("alice");          // the whole root: its Durable Object is deleted`;
+await cloud.deleteDocument("alice");          // the whole root and all its descendants`;
 
 const cloudSnapshots = `import { destroyPulse, restorePulse } from "pulsify-core";
 import { createCloudClient } from "pulsify-cloud";
@@ -66,14 +94,55 @@ export default function CloudDocuments() {
 		<>
 			<Seo
 				title="Managing cloud documents · Pulsify Docs"
-				description="Delete documents and roots on Pulsify Cloud, take and restore snapshots, find which user wrote what, and let a root erase itself once nobody uses it."
+				description="List document IDs by environment on Pulsify Cloud, manage keys, delete documents, restore snapshots and see who wrote what."
 			/>
 			<h1>Managing documents</h1>
 			<p>
-				The management client erases documents, keeps snapshots of them and
-				gives a root a lifetime. It takes the API key on your backend, or the
-				token of a user with the <a href="/docs/cloud/authentication">role</a>{" "}
-				each call asks for.
+				Use <code>createCloudClient</code> on your backend to browse document
+				IDs, manage environments and control access. Keep API keys and token
+				secrets on the server.
+			</p>
+			<h2 id="environments">Environments</h2>
+			<p>
+				On Pulsify Cloud, your existing project URL and keys work in{" "}
+				<code>production</code>. Create a separate environment for development
+				or staging so that <code>alice/notes</code> can have independent
+				content, access rules and snapshots in each. All environments share the
+				project’s quotas.
+			</p>
+			<CodeBlock title="provision.ts" code={environments} />
+			<p>
+				At the project URL, the API key selects the environment. For a browser,
+				pass the environment’s URL and a signed user token to{" "}
+				<code>createCloudConnector</code>. Give each environment its own pulse
+				scope and offline database to keep local copies separate.
+			</p>
+			<p>
+				The original project key lets you call <code>listEnvironments()</code>{" "}
+				for IDs, names and URLs. <code>renameEnvironment(id, name)</code> keeps
+				the URL and both keys. <code>rotateEnvironmentKeys(id)</code> replaces
+				both secrets for new requests. Save the new values when you receive
+				them. Existing sockets remain connected.
+			</p>
+			<p>
+				<code>deleteEnvironment(id)</code> revokes access and schedules
+				permanent deletion of every root in the environment. Reusing the name
+				starts fresh. Production is permanent and its keys are managed from the
+				dashboard.
+			</p>
+			<h2 id="listing">List document IDs</h2>
+			<p>
+				Use the environment’s API key to list roots, then request the IDs for
+				each root without downloading their contents. Pass <code>next</code> as{" "}
+				<code>after</code> until the last page omits it. Each page defaults to
+				100 IDs and accepts a limit from 1 to 1000.
+			</p>
+			<CodeBlock title="list.ts" code={listing} />
+			<p>
+				A root can be empty or expired. <code>listDocuments</code> includes the
+				root document if stored and all descendants with committed writes, even
+				if a parent no longer references them. Deleted and offline-only
+				documents stay out of the list.
 			</p>
 
 			<h2>Delete documents</h2>
@@ -82,13 +151,12 @@ export default function CloudDocuments() {
 				the grants on them. It takes the API key, or the token of an owner of
 				the document. Open pulses of an erased document stop with{" "}
 				<code>NOT_FOUND</code> instead of uploading it again. Deleting the root
-				document deletes the root and its Durable Object.
+				retires its name and all descendant IDs permanently.
 			</p>
 			<CodeBlock title="delete.ts" code={deletion} />
 			<p>
-				The server keeps no trace of a deleted document: a client that still has
-				it offline and may write it uploads it again when it reconnects. Delete
-				it on your clients too, or revoke the grants that cover it.
+				The server keeps a deletion marker so that an offline client cannot
+				upload the document again. Use a fresh ID for a new document.
 			</p>
 
 			<h2 id="snapshots">Snapshots</h2>

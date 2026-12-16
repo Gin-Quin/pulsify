@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite";
 import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
 import { decodeMessage, encodeMessage } from "pulsify-core/protocol";
+import { createCloudClient, signCloudToken } from "pulsify-cloud";
 import { PulsifyAccount } from "../source/Account.js";
 import { PulsifyProject, type Dashboard } from "../source/Project.js";
 import { PulsifyRoot } from "../source/Root.js";
@@ -423,6 +424,139 @@ async function signUpCookie(
 	const secret = await projects.objects.get(project)!.startSession();
 	return `pulsify_session=${project}.${secret}`;
 }
+
+test("the project directory pages through reported roots without waking them", async () => {
+	const { env, projects, roots } = environment();
+	const { dashboard } = await signUp(env);
+	const { project, apiKey } = dashboard;
+	const get = (path: string, key = apiKey) =>
+		handleServiceRequest(
+			new Request(`${API}/${project}/v1/roots${path}`, {
+				headers: { Authorization: `Bearer ${key}` },
+			}),
+			env,
+		);
+	expect(await (await get("")).json()).toEqual({ roots: [] });
+	expect((await get("/alpha/grants")).status).toBe(200);
+	const object = projects.objects.get(project)!;
+	for (const root of ["c", "b"])
+		await object.report({ root, bytes: 100, connections: 0, messages: 0 });
+	expect(await (await get("?limit=2")).json()).toEqual({
+		roots: ["alpha", "b"],
+		next: "b",
+	});
+	expect(await (await get("?after=b")).json()).toEqual({ roots: ["c"] });
+	expect(roots.objects.size).toBe(1);
+	expect((await get("?limit=0")).status).toBe(400);
+	expect((await get("", "invalid")).status).toBe(401);
+	expect(await (await get("/alpha/documents")).json()).toEqual({
+		documents: [],
+	});
+});
+
+test("environment management, rotation, scoped root listings and purge", async () => {
+	const { env, projects, roots } = environment();
+	const { dashboard } = await signUp(env);
+	const { project, apiKey, tokenSecret } = dashboard;
+	const base = `${API}/${project}`;
+	const client = (credential: string, url = base) =>
+		createCloudClient({
+			url,
+			credential,
+			fetch: ((input: URL, init: RequestInit) =>
+				handleServiceRequest(
+					new Request(input, init),
+					env,
+				)) as unknown as typeof fetch,
+		});
+	const prod = client(apiKey);
+	const prodToken = await signCloudToken({ subject: "alice" }, tokenSecret);
+	await expect(client(prodToken).listEnvironments()).rejects.toMatchObject({
+		code: "FORBIDDEN",
+	});
+	for (const name of ["production", "DEV", "x/y", ""])
+		await expect(prod.createEnvironment(name)).rejects.toMatchObject({
+			code: "BAD_REQUEST",
+		});
+	const dev = await prod.createEnvironment("dev");
+	const stage = await prod.createEnvironment("stage");
+	await expect(prod.createEnvironment("dev")).rejects.toMatchObject({
+		code: "BAD_REQUEST",
+	});
+	await expect(prod.deleteEnvironment("production")).rejects.toMatchObject({
+		code: "BAD_REQUEST",
+	});
+	expect(await prod.renameEnvironment(stage.id, "staging")).toEqual({
+		id: stage.id,
+		name: "staging",
+		url: stage.url,
+	});
+	expect(await prod.listEnvironments()).toEqual([
+		{ id: "production", name: "production", url: base },
+		{ id: dev.id, name: "dev", url: dev.url },
+		{ id: stage.id, name: "staging", url: stage.url },
+	]);
+	const development = client(dev.apiKey);
+	await expect(development.listEnvironments()).rejects.toMatchObject({
+		code: "UNAUTHORIZED",
+	});
+	await expect(client(dev.apiKey, stage.url).listRoots()).rejects.toMatchObject(
+		{ code: "UNAUTHORIZED" },
+	);
+	await expect(
+		client(prodToken, dev.url).grants("alice"),
+	).rejects.toMatchObject({ code: "UNAUTHORIZED" });
+	const devToken = await signCloudToken({ subject: "alice" }, dev.tokenSecret);
+	await expect(client(devToken).grants("alice")).rejects.toMatchObject({
+		code: "UNAUTHORIZED",
+	});
+	const grant = { subject: "alice", prefix: "alice", role: "owner" } as const;
+	await development.grant(grant);
+	await development.usage("zzz");
+	await prod.usage("alice");
+	await client(stage.apiKey).usage("other");
+	expect(await client(devToken, dev.url).grants("alice")).toEqual([grant]);
+	expect(await prod.grants("alice")).toEqual([]);
+	expect(await prod.listRoots()).toEqual({ roots: ["alice"] });
+	expect(await development.listRoots({ limit: 1 })).toEqual({
+		roots: ["alice"],
+		next: "alice",
+	});
+	expect(await development.listRoots({ after: "alice" })).toEqual({
+		roots: ["zzz"],
+	});
+	const rotated = await prod.rotateEnvironmentKeys(dev.id);
+	expect(rotated.url).toBe(dev.url);
+	await expect(development.listRoots()).rejects.toMatchObject({
+		code: "UNAUTHORIZED",
+	});
+	await expect(client(devToken, dev.url).grants("alice")).rejects.toMatchObject(
+		{ code: "UNAUTHORIZED" },
+	);
+	expect(await client(rotated.apiKey).grants("alice")).toEqual([grant]);
+	const tenant = projects.objects.get(project)!;
+	expect(tenant.dashboard()!.usage.bytes).toBe(4 * 4096);
+	expect(await prod.deleteEnvironment(dev.id)).toBe(true);
+	expect(await prod.deleteEnvironment(dev.id)).toBe(false);
+	await expect(client(rotated.apiKey).listRoots()).rejects.toMatchObject({
+		code: "UNAUTHORIZED",
+	});
+	const replacement = await prod.createEnvironment("dev");
+	expect(replacement.id).not.toBe(dev.id);
+	expect(await client(replacement.apiKey).listRoots()).toEqual({ roots: [] });
+	await tenant.alarm();
+	expect(tenant.dashboard()!.usage.bytes).toBe(2 * 4096);
+	expect(roots.objects.has(`${project}/${dev.id}/alice`)).toBe(true);
+	expect(await prod.listRoots()).toEqual({ roots: ["alice"] });
+	expect(await client(stage.apiKey).listRoots()).toEqual({ roots: ["other"] });
+	expect(await prod.deleteEnvironment(stage.id)).toBe(true);
+	await tenant.alarm();
+	expect(tenant.dashboard()!.usage.bytes).toBe(4096);
+	setSystemTime(new Date(Date.now() + 130000));
+	await tenant.alarm();
+	await tenant.alarm();
+	expect(tenant.dashboard()!.usage.bytes).toBe(4096);
+});
 
 test("deleting a project wipes its roots, itself and the account", async () => {
 	const { env, projects, roots } = environment();

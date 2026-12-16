@@ -61,6 +61,53 @@ pulse is `synced`. In a browser, give `createCloudClient` the user's token as
 its credential: an editor creates snapshots, a reader lists and opens them, an
 owner erases them. Opening one applies the migrations added since it was made.
 
+## Browse an environment on your backend
+
+The hosted service keeps existing projects in `production`. Its API key
+also manages environments. Run provisioning once and save the returned
+`apiKey` and `tokenSecret` securely on your backend.
+
+```ts
+import { createCloudClient, signCloudToken } from "pulsify-cloud";
+
+const project = createCloudClient({ url, credential: process.env.PULSIFY_API_KEY! });
+const dev = await project.createEnvironment("dev");
+const access = createCloudClient({ url, credential: dev.apiKey });
+await access.grant({ subject: "alice", prefix: "alice", role: "owner" });
+const token = await signCloudToken({ subject: "alice" }, dev.tokenSecret);
+// Give Alice's browser dev.url and token for createCloudConnector({ url: dev.url, token }).
+```
+
+The same ID can hold different data in each environment. Use a separate pulse
+scope and offline store for each. `project.listEnvironments()` returns IDs,
+names and connector URLs. `renameEnvironment(id, name)` keeps the URL and keys.
+`rotateEnvironmentKeys(id)` replaces both credentials for new connections.
+`deleteEnvironment(id)` permanently erases the environment in the background.
+Manage production keys from the dashboard. All environments share project quotas.
+
+List IDs with the API key for the environment. No document contents are downloaded.
+
+```ts
+let afterRoot: string | undefined;
+do {
+  const page = await access.listRoots({ after: afterRoot });
+  for (const root of page.roots) {
+    let after: string | undefined;
+    do {
+      const docs = await access.listDocuments(root, { after, limit: 100 });
+      for (const id of docs.documents) console.log(id);
+      after = docs.next;
+    } while (after);
+  }
+  afterRoot = page.next;
+} while (afterRoot);
+```
+
+Each page holds up to `limit` IDs (1 to 1000, default 100). A known root
+may be empty. Only live IDs with committed writes appear in `documents`.
+The local server supports both listings. Standalone Cloudflare Workers need
+a directory callback for `listRoots`. Environment management is hosted only.
+
 ## Who wrote a document
 
 A document's history names the *actor* of every transaction: a number a page

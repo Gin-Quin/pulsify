@@ -1,10 +1,11 @@
 import { constants, Database } from "bun:sqlite";
 import type { Server, WebSocketHandler } from "bun";
 import { createHash } from "node:crypto";
-import { mkdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import {
 	CLOUD_SUBPROTOCOLS,
+	rootOf as documentRoot,
 	CloudError,
 	welcomeMessage,
 	type CloudEnvelope,
@@ -81,6 +82,55 @@ export function rootFileName(root: string): string {
 		: `~${createHash("sha256").update(root).digest("hex")}`;
 }
 
+/** Long names cannot be decoded. Older files still have IDs in their rows or grants. */
+function hashedRoot(path: string) {
+	// SQLite may need to create its WAL side files even for a SELECT.
+	const db = new Database(path, { readwrite: true, create: false });
+	db.fileControl(constants.SQLITE_FCNTL_PERSIST_WAL, 0);
+	try {
+		const named = db
+			.query(
+				"SELECT 1 FROM sqlite_master WHERE type='table' AND name='pulsify_local_root'",
+			)
+			.get();
+		const row = db
+			.query(
+				named
+					? "SELECT root AS id FROM pulsify_local_root LIMIT 1"
+					: "SELECT doc_id AS id FROM pulsify_doc_clocks UNION ALL SELECT prefix FROM pulsify_cloud_grants UNION ALL SELECT prefix FROM pulsify_tombstones LIMIT 1",
+			)
+			.get() as { id: string } | null;
+		return row && documentRoot(row.id);
+	} finally {
+		db.close();
+	}
+}
+
+function listLocalRoots(
+	directory: string,
+	after: string,
+	count: number,
+): string[] {
+	if (!existsSync(directory)) return [];
+	const roots: string[] = [];
+	for (const file of readdirSync(directory, { withFileTypes: true })) {
+		if (!file.isFile() || !file.name.endsWith(".sqlite")) continue;
+		const name = file.name.slice(0, -7);
+		let root;
+		if (/^~[0-9a-f]{64}$/.test(name))
+			root = hashedRoot(join(directory, file.name));
+		else {
+			try {
+				root = decodeURIComponent(name);
+			} catch {
+				continue;
+			}
+		}
+		if (root && root > after && rootFileName(root) === name) roots.push(root);
+	}
+	return roots.sort().slice(0, count);
+}
+
 type Root = {
 	readonly key: string;
 	readonly path: string;
@@ -119,13 +169,22 @@ export function createLocalCloud(options: LocalCloudOptions): LocalCloud {
 		let root = roots.get(key);
 		if (root) return root;
 		mkdirSync(join(directory, project), { recursive: true });
-		const path = join(directory, project, `${rootFileName(name)}.sqlite`);
+		const file = rootFileName(name);
+		const path = join(directory, project, `${file}.sqlite`);
 		const database = new Database(path);
 		// The side files of the write-ahead log exist only while the root is
 		// open, also where SQLite keeps them by default (macOS): one file at rest.
 		database.fileControl(constants.SQLITE_FCNTL_PERSIST_WAL, 0);
 		database.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
 		const storage = new SqliteCloudStorage(database);
+		if (file.startsWith("~")) {
+			database.exec(
+				"CREATE TABLE IF NOT EXISTS pulsify_local_root (root TEXT PRIMARY KEY) WITHOUT ROWID",
+			);
+			database
+				.query("INSERT OR IGNORE INTO pulsify_local_root VALUES (?)")
+				.run(name);
+		}
 		const peers = new Map<string, CloudPeer>();
 		root = {
 			key,
@@ -258,7 +317,12 @@ export function createLocalCloud(options: LocalCloudOptions): LocalCloud {
 				return errorResponse(new CloudError("NOT_FOUND", "Unknown project"));
 			url.pathname = `/${path.join("/")}`;
 			const routed = new Request(url, request);
-			const route = await routeCloudRequest(routed, secrets);
+			const route = await routeCloudRequest(
+				routed,
+				secrets,
+				async (after, count) =>
+					listLocalRoots(join(directory, project), after, count),
+			);
 			if (route.type === "response") return route.response;
 			const root = open(project, route.root);
 			return hold(root, async () => {
@@ -302,6 +366,7 @@ export function createLocalCloud(options: LocalCloudOptions): LocalCloud {
 				if (route.action === "expire" && !root.peers.size) await rest(root);
 				if (
 					route.action === "documents" &&
+					request.method === "DELETE" &&
 					url.searchParams.get("docId") === route.root
 				) {
 					// The root document was deleted: its sessions are over. Its

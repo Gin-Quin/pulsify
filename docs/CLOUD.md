@@ -19,6 +19,39 @@ stripped before the protocol below applies. Each project has its own
 `PULSIFY_TOKEN_SECRET`, its own `PULSIFY_API_KEY` and its own roots; a rotated
 secret stops working within a minute.
 
+### Environments
+
+Every existing project keeps its original URL, keys and data in `production`.
+The original API key also manages environments at the project URL. Each new
+environment has an immutable ID, a connector URL, an API key and a signing
+secret. All environments share the project's plan and quotas.
+
+| Request at the project URL | SDK method | Response |
+| --- | --- | --- |
+| `GET /v1/environments` | `listEnvironments()` | `{environments: [{id,name,url}, …]}` |
+| `POST /v1/environments` with `{name}` | `createEnvironment(name)` | 201, `{id,name,url,apiKey,tokenSecret}` |
+| `PUT /v1/environments?id=…` with `{name}` | `renameEnvironment(id,name)` | `{id,name,url}` |
+| `POST /v1/environments/rotate?id=…` | `rotateEnvironmentKeys(id)` | `{id,name,url,apiKey,tokenSecret}` |
+| `DELETE /v1/environments?id=…` | `deleteEnvironment(id)` | `{removed:boolean}` |
+
+Names are unique within the project and match `^[a-z0-9][a-z0-9_-]{0,62}$`.
+The reserved environment `production` cannot be renamed or deleted. Rotate its
+credentials from the dashboard. For other environments save both secrets when
+creating or rotating them. Listing never returns secrets. Rotation rejects old
+credentials on new requests. Already open sockets stay connected. Deletion
+revokes access and schedules permanent erasure of the environment's roots,
+including its sockets, grants and snapshots. Reusing the name starts empty.
+
+For management calls at the project URL, the API key selects the environment.
+For user tokens, sign with that environment's `tokenSecret` and use its returned
+`url` (`/<project>/env/<id>` for a new environment). A credential from another
+environment fails there. The server verifies credentials before routing to an
+isolated root. Document IDs, grants, snapshots, presence, author records and
+deletion markers all belong to that environment. Keep a separate client scope
+and offline database per environment to avoid uploading one copy into another.
+
+### Usage
+
 Plans meter the binary frames clients send (`connect`, `syncBack`, `update`;
 presence frames and broadcasts do not count), the size of the roots'
 databases, and the live sockets across all roots. At the limits:
@@ -128,6 +161,8 @@ answers 204 with the allowed methods and headers. Bodies are JSON. Errors are
 | `GET /v1/roots/{root}/grants[?subject=&prefix=]` | admin: all grants; user: grants they own the prefix of, and their own | `{"grants":[grant…]}` sorted by prefix then subject (UTF-16 order) |
 | `PUT /v1/roots/{root}/grants` body `{subject,prefix,role}` | admin, or an owner of `prefix` | `{"grant":grant}` |
 | `DELETE /v1/roots/{root}/grants?subject=&prefix=` | admin, or an owner of `prefix` | `{"removed":boolean}` |
+| `GET /v1/roots[?after=&limit=]` | admin | `{"roots":[id…],"next"?:id}` |
+| `GET /v1/roots/{root}/documents[?after=&limit=]` | admin | `{"documents":[id…],"next"?:id}` |
 | `GET /v1/roots/{root}/usage` | admin | `{"root","documents","rows","bytes","connections"}` |
 | `DELETE /v1/roots/{root}/documents?docId=` | admin, or an owner of `docId` | `{"deleted":number}` |
 | `PUT /v1/roots/{root}/expire` `{"idleMs":number}` | admin, or an owner of `root` | `{"idleMs":number}` |
@@ -140,6 +175,27 @@ answers 204 with the allowed methods and headers. Bodies are JSON. Errors are
 
 The `prefix` filter keeps grants whose prefix it covers. Bodies are limited to
 64 KiB.
+
+### Listing roots and documents
+
+Both calls return ordered IDs only. Omit `after` on the first request. Pass
+`next` as the exclusive `after` cursor on the same listing until `next` is
+absent. `limit` defaults to 100 and accepts integers from 1 to 1000. A document
+cursor must belong to the requested root. Invalid parameters return
+`BAD_REQUEST`. Each page reflects the state at read time. A concurrent insert
+before the cursor can be missed until the next scan.
+
+The hosted directory lists roots that have reported to the project in this
+environment. A report can be delayed. Empty, expired and retired roots may
+still appear. The local server enumerates the project's SQLite files. A
+standalone Cloudflare Worker needs a `PULSIFY_LIST_ROOTS(after, count)`
+function passed to `handleCloudRequest` to supply its own ordered directory.
+Without it the root directory returns `NOT_FOUND`.
+
+`listDocuments(root)` works on all three backends. It returns IDs with
+committed writes in that root, including the root document if stored and
+descendants no parent references. It excludes offline-only, pending-only
+and deleted documents. An empty or retired root returns an empty page.
 
 ### Deleting documents
 

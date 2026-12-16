@@ -21,6 +21,11 @@ export type {
 	CloudAuthors,
 	CloudClient,
 	CloudClientOptions,
+	CloudEnvironment,
+	CloudEnvironmentKeys,
+	CloudListOptions,
+	CloudRootsPage,
+	CloudDocumentsPage,
 	CloudReceivedRange,
 	CloudRootUsage,
 	CloudSnapshot,
@@ -51,6 +56,7 @@ export { CloudError, CLOUD_ERROR_STATUS, isCloudErrorCode } from "./errors.js";
 export type { CloudErrorCode } from "./errors.js";
 export {
 	CLOUD_HEALTH_PATH,
+	CLOUD_ROOTS_PATH,
 	CLOUD_PING,
 	CLOUD_PONG,
 	CLOUD_SUBPROTOCOLS,

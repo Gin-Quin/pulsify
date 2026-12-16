@@ -83,6 +83,38 @@ test("a root's file name is readable, and safe whatever the root", () => {
 	expect(rootFileName("R".repeat(1024))).not.toBe(long);
 });
 
+test("root listings survive restart, including hashed and legacy names", async () => {
+	const path = directory();
+	const first = start(path);
+	const api = admin(`${first.url}/dev`);
+	expect(await api.listRoots()).toEqual({ roots: [] });
+	const long = "z".repeat(220);
+	const legacy = "y".repeat(210);
+	const ids = ["A %", legacy, long, "é"];
+	for (const prefix of ids)
+		await api.grant({ subject: "alice", prefix, role: "owner" });
+	await admin(`${first.url}/other`).usage("private");
+	first.stop();
+	const db = new Database(join(path, "dev", rootFileName(legacy) + ".sqlite"));
+	db.exec("DROP TABLE pulsify_local_root");
+	db.close();
+	const url = `${start(path).url}/dev`;
+	expect(await admin(url).listRoots({ limit: 2 })).toEqual({
+		roots: ids.slice(0, 2),
+		next: legacy,
+	});
+	expect(await admin(url).listRoots({ after: legacy, limit: 2 })).toEqual({
+		roots: ids.slice(2),
+	});
+	await expect(
+		createCloudClient({ url, credential: await sign("alice") }).listRoots(),
+	).rejects.toMatchObject({ code: "FORBIDDEN" });
+	await expect(
+		admin(url).listRoots({ after: "invalid/root" }),
+	).rejects.toMatchObject({ code: "BAD_REQUEST" });
+	expect((await fetch(url + "/v1/roots")).status).toBe(401);
+});
+
 test("each root is one SQLite file of its project, read again after a restart", async () => {
 	const path = directory();
 	const first = start(path);

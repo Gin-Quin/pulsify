@@ -15,13 +15,13 @@ License: [FSL-1.1-ALv2](LICENSE.md), like the cloud server it wraps.
 
 Three Durable Object classes:
 
-- `PulsifyRoot`, one per project and root (`<project>/<root>`): a
+- `PulsifyRoot`, one per environment and root (`<project>/<root>` in production and `<project>/<environmentId>/<root>` elsewhere): a
   `PulsifyCloudRoot` that remembers its project and hands its sockets, requests
   and frames to a `RootMeter`. The meter counts the frames clients send
   (presence aside) and reports them, with the root's database size and
   sockets, to its project every 30 seconds while active, and on every socket
   open and close.
-- `PulsifyProject`, one per project: secrets, plan, sessions and usage. It
+- `PulsifyProject`, one per project: environments, secrets, plan, sessions and usage. It
   answers each report: a Free project over 1M messages this month or 1 GB
   refuses uploads (`LIMIT_EXCEEDED`); any project over its plan's live
   connections refuses new sockets. Pro sends `cloud.messages` to Polar every 5
@@ -37,6 +37,11 @@ the address starts a new project at its next sign-in. A Pro project answers
 
 The Polar products, meters and credits are set up in the Polar dashboard; the
 Pro product IDs are in `wrangler.jsonc`.
+
+The [environment API](../../docs/CLOUD.md#environments) uses the original
+project API key. The root directory stores the same suffix used in object
+names, including the environment ID for non-production roots. Deletion
+revokes credentials and the project alarm erases those roots in batches.
 
 ## Hosts
 
@@ -79,6 +84,11 @@ tunnel, point a sandbox webhook at `<tunnel>/polar/webhook` and set its secret
 in `.dev.vars`.
 
 ## Deploy
+
+The Publish workflow tests the API on a temporary project, deploys this
+Worker and checks `/health` before publishing packages and the website.
+Its `CLOUDFLARE_API_TOKEN` must be able to deploy both Workers. For first
+setup or an independent deployment use the following commands.
 
 ```sh
 bunx wrangler email sending enable pulsify.cloud

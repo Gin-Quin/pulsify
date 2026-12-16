@@ -379,10 +379,11 @@ export type CloudAction =
 	| "snapshots"
 	| "actors"
 	| "authors";
+export const CLOUD_ROOTS_PATH = "/v1/roots";
 export const CLOUD_HEALTH_PATH = "/v1/health";
 /** `/v1/roots/{root}/{action}`, with the root percent-encoded as one segment. */
 export function cloudPath(root: string, action: CloudAction): string {
-	return `/v1/roots/${encodeURIComponent(root)}/${action}`;
+	return `${CLOUD_ROOTS_PATH}/${encodeURIComponent(root)}/${action}`;
 }
 export function parseCloudPath(
 	pathname: string,

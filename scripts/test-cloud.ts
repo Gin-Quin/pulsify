@@ -248,22 +248,32 @@ try {
 				};
 	const { url } = backend;
 	await waitForHealth(`${url}/v1/health`);
-	const tests = Bun.spawn(["bun", "test", "tests/cloud-backend.test.ts"], {
-		cwd: root,
-		stdout: "inherit",
-		stderr: "inherit",
-		env: {
-			...process.env,
-			PULSIFY_TOKEN_SECRET: backend.tokenSecret,
-			PULSIFY_API_KEY: backend.apiKey,
-			PULSIFY_CLOUD_URL: url,
-			PULSIFY_CLOUD_BACKEND:
-				values.backend === "service" ? "Pulsify Cloud service" : "Cloudflare",
-			// workerd evicts a Durable Object whose sockets hibernate after 10 s.
-			PULSIFY_CLOUD_HIBERNATES_MS: "12000",
-			PULSIFY_CLOUD_COMPACTS_MS: String(compactAfterMs),
+	const tests = Bun.spawn(
+		[
+			"bun",
+			"test",
+			"tests/cloud-backend.test.ts",
+			...(values.backend === "service"
+				? ["tests/cloud-environments.test.ts"]
+				: []),
+		],
+		{
+			cwd: root,
+			stdout: "inherit",
+			stderr: "inherit",
+			env: {
+				...process.env,
+				PULSIFY_TOKEN_SECRET: backend.tokenSecret,
+				PULSIFY_API_KEY: backend.apiKey,
+				PULSIFY_CLOUD_URL: url,
+				PULSIFY_CLOUD_BACKEND:
+					values.backend === "service" ? "Pulsify Cloud service" : "Cloudflare",
+				// workerd evicts a Durable Object whose sockets hibernate after 10 s.
+				PULSIFY_CLOUD_HIBERNATES_MS: "12000",
+				PULSIFY_CLOUD_COMPACTS_MS: String(compactAfterMs),
+			},
 		},
-	});
+	);
 	status = await tests.exited;
 	if (status === 0 && backend.usage) {
 		// The roots reported what the suite sent to the project.

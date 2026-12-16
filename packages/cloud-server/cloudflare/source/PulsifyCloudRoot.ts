@@ -126,6 +126,7 @@ export class PulsifyCloudRoot {
 				const response = await engine.handleRequest(action, request, caller);
 				if (
 					response.ok &&
+					request.method === "DELETE" &&
 					new URL(request.url).searchParams.get("docId") === root
 				)
 					await this.erase();

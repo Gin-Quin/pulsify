@@ -39,7 +39,13 @@ import {
 	type CloudRootUsage,
 } from "pulsify-cloud";
 import type { CloudCaller } from "./auth.js";
-import { CORS_HEADERS, errorResponse, jsonResponse, readJson } from "./http.js";
+import {
+	CORS_HEADERS,
+	errorResponse,
+	jsonResponse,
+	listPage,
+	readJson,
+} from "./http.js";
 import type { CloudRootStorage } from "./storage.js";
 
 /** One authenticated WebSocket, as seen by its root. */
@@ -225,8 +231,24 @@ export class CloudRoot {
 				}
 				const url = new URL(request.url);
 				if (action === "documents") {
+					if (request.method === "GET") {
+						if (caller.kind !== "admin")
+							throw new CloudError(
+								"FORBIDDEN",
+								"Listing documents requires the API key",
+							);
+						const { ids: documents, next } = await listPage(
+							url,
+							async (after, count) =>
+								(await this.storage.isDeleted(this.root))
+									? []
+									: this.storage.patches.documents(this.root, after, count),
+							this.root,
+						);
+						return jsonResponse({ documents, next });
+					}
 					if (request.method !== "DELETE")
-						throw new CloudError("METHOD_NOT_ALLOWED", "Use DELETE");
+						throw new CloudError("METHOD_NOT_ALLOWED", "Use GET or DELETE");
 					const docId = url.searchParams.get("docId");
 					assertDocumentOf(this.root, docId);
 					return jsonResponse({

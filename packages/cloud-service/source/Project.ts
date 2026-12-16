@@ -1,3 +1,4 @@
+import type { CloudEnvironment, CloudEnvironmentKeys } from "pulsify-cloud";
 import { ROOT_HEADERS } from "pulsify-cloud-server/cloudflare";
 import {
 	first,
@@ -26,6 +27,9 @@ export type RootReport = {
 /** The answer: may the root accept uploads, and one more socket? */
 export type RootStatus = { writable: boolean; connectable: boolean };
 export type ProjectConfig = { tokenSecret: string; apiKey: string; plan: Plan };
+type Environment = Omit<CloudEnvironment, "url">;
+type EnvironmentKeys = Omit<CloudEnvironmentKeys, "url">;
+const environmentKey = (id: string) => `pe_${id}_${randomToken(32)}`;
 export type Dashboard = {
 	project: string;
 	email: string;
@@ -71,6 +75,9 @@ const SCHEMA = [
  token_secret TEXT NOT NULL, api_key TEXT NOT NULL, plan TEXT NOT NULL,
  month TEXT NOT NULL, messages INTEGER NOT NULL, bytes INTEGER NOT NULL,
  pending INTEGER NOT NULL, storage_day TEXT)`,
+	`CREATE TABLE IF NOT EXISTS environments (
+ id TEXT PRIMARY KEY, name TEXT UNIQUE NOT NULL, api_key TEXT NOT NULL,
+ token_secret TEXT NOT NULL, deleted_at INTEGER) WITHOUT ROWID`,
 	`CREATE TABLE IF NOT EXISTS roots (
  root TEXT PRIMARY KEY, bytes INTEGER NOT NULL, connections INTEGER NOT NULL,
  seen_at INTEGER NOT NULL) WITHOUT ROWID`,
@@ -95,6 +102,12 @@ export class PulsifyProject {
 		"create",
 		"config",
 		"report",
+		"listRoots",
+		"environments",
+		"saveEnvironment",
+		"rotateEnvironment",
+		"deleteEnvironment",
+		"environmentConfig",
 		"startSession",
 		"checkSession",
 		"endSession",
@@ -152,6 +165,120 @@ export class PulsifyProject {
 		return row
 			? { tokenSecret: row.token_secret, apiKey: row.api_key, plan: row.plan }
 			: null;
+	}
+
+	environments(): Environment[] {
+		const rows = this.exec(
+			"SELECT id, name FROM environments WHERE deleted_at IS NULL ORDER BY name",
+		).toArray() as Environment[];
+		return [{ id: "production", name: "production" }, ...rows];
+	}
+
+	environmentConfig(
+		id: string,
+	): { apiKey: string; tokenSecret: string } | null {
+		if (this.deletedAt() !== undefined) return null;
+		return (
+			first<{ apiKey: string; tokenSecret: string }>(
+				this.exec(
+					"SELECT api_key AS apiKey, token_secret AS tokenSecret FROM environments WHERE id = ? AND deleted_at IS NULL",
+					id,
+				),
+			) ?? null
+		);
+	}
+
+	/** Keep the ID independent of the display name and API key. */
+	saveEnvironment(
+		name: string,
+		id?: string,
+	): Environment | EnvironmentKeys | null {
+		if (
+			!this.config() ||
+			name === "production" ||
+			first(
+				this.exec(
+					"SELECT 1 FROM environments WHERE name = ? AND id <> ?",
+					name,
+					id ?? "",
+				),
+			)
+		)
+			return null;
+		if (id !== undefined) {
+			if (!this.environmentConfig(id)) return null;
+			this.exec("UPDATE environments SET name = ? WHERE id = ?", name, id);
+			return { id, name };
+		}
+		const created = randomToken(12);
+		const credentials = {
+			id: created,
+			name,
+			apiKey: environmentKey(created),
+			tokenSecret: tokenSecret(),
+		};
+		this.exec(
+			"INSERT INTO environments (id,name,api_key,token_secret) VALUES (?, ?, ?, ?)",
+			created,
+			name,
+			credentials.apiKey,
+			credentials.tokenSecret,
+		);
+		return credentials;
+	}
+
+	rotateEnvironment(id: string): EnvironmentKeys | null {
+		if (!this.environmentConfig(id)) return null;
+		const { name } = first<{ name: string }>(
+			this.exec("SELECT name FROM environments WHERE id = ?", id),
+		)!;
+		const keys = {
+			id,
+			name,
+			apiKey: environmentKey(id),
+			tokenSecret: tokenSecret(),
+		};
+		this.exec(
+			"UPDATE environments SET api_key = ?, token_secret = ? WHERE id = ?",
+			keys.apiKey,
+			keys.tokenSecret,
+			id,
+		);
+		return keys;
+	}
+
+	async deleteEnvironment(id: string): Promise<boolean> {
+		if (!this.environmentConfig(id)) return false;
+		// Release the name immediately. New environments always have a fresh ID.
+		this.exec(
+			"UPDATE environments SET deleted_at = ?, name = ?, api_key = '', token_secret = '' WHERE id = ?",
+			Date.now(),
+			"deleted/" + id,
+			id,
+		);
+		await this.state.storage.setAlarm(Date.now());
+		return true;
+	}
+
+	/** Production retains its original keys. A root ID can never contain a slash. */
+	listRoots(after: string, count: number, environment: string): string[] {
+		if (this.deletedAt() !== undefined) return [];
+		const prefix = environment ? environment + "/" : "";
+		const rows = environment
+			? this.exec(
+					"SELECT root FROM roots WHERE root > ? AND root < ? ORDER BY root LIMIT ?",
+					prefix + after,
+					environment + "0",
+					count,
+				)
+			: this.exec(
+					"SELECT root FROM roots WHERE root > ? AND instr(root, '/') = 0 ORDER BY root LIMIT ?",
+					after,
+					count,
+				);
+		return rows
+			.toArray()
+			.map((row) => String(row["root"]).slice(prefix.length));
 	}
 
 	private liveConnections(now: number): number {
@@ -290,12 +417,21 @@ export class PulsifyProject {
 		return row.email;
 	}
 
-	/** Wipes a batch of roots; once none is left and no gateway routes here, this object. */
-	private async purge(project: string, deletedAt: number): Promise<void> {
+	/** Remove one bounded batch from a project or a single environment. */
+	private async purgeBatch(
+		project: string,
+		environment?: string,
+	): Promise<number | undefined> {
 		let failed = false;
-		const roots = this.exec(
-			"SELECT root FROM roots LIMIT ?",
-			PURGE_BATCH,
+		const roots = (
+			environment
+				? this.exec(
+						"SELECT root FROM roots WHERE root > ? AND root < ? LIMIT ?",
+						environment + "/",
+						environment + "0",
+						PURGE_BATCH,
+					)
+				: this.exec("SELECT root FROM roots LIMIT ?", PURGE_BATCH)
 		).toArray();
 		for (const { root } of roots) {
 			const response = await this.env.ROOTS.get(
@@ -308,30 +444,82 @@ export class PulsifyProject {
 					}),
 				)
 				.catch(() => undefined);
-			if (response?.ok) this.exec("DELETE FROM roots WHERE root = ?", root);
-			else failed = true;
+			if (response?.ok) {
+				this.exec(
+					"UPDATE project SET bytes = bytes - COALESCE((SELECT bytes FROM roots WHERE root = ?), 0)",
+					root,
+				);
+				this.exec("DELETE FROM roots WHERE root = ?", root);
+			} else failed = true;
 		}
+		if (failed) return Date.now() + PURGE_RETRY_MS;
+		return roots.length === PURGE_BATCH ? Date.now() : undefined;
+	}
+
+	private async purge(project: string, deletedAt: number): Promise<void> {
+		const retry = await this.purgeBatch(project);
 		const now = Date.now();
-		if (first(this.exec("SELECT 1 FROM roots LIMIT 1")))
-			// A root that failed is tried again later, not in a tight loop.
-			await this.state.storage.setAlarm(failed ? now + PURGE_RETRY_MS : now);
+		if (retry !== undefined || first(this.exec("SELECT 1 FROM roots LIMIT 1")))
+			await this.state.storage.setAlarm(retry ?? now);
 		else if (now < deletedAt + SWEEP_AFTER_MS)
 			await this.state.storage.setAlarm(deletedAt + SWEEP_AFTER_MS);
 		else {
 			// Rows, not deleteAll: this object must still answer a late report.
-			for (const table of ["project", "roots", "sessions", "deletion"])
+			for (const table of [
+				"project",
+				"roots",
+				"sessions",
+				"environments",
+				"deletion",
+			])
 				this.exec(`DELETE FROM ${table}`);
 			await this.state.storage.deleteAlarm();
 		}
 	}
 
-	/** Pro only: send pending messages, and the stored size once a day. */
+	/** Revoked environments share the project's alarm with billing. */
+	private async purgeEnvironment(project: string): Promise<number | undefined> {
+		// Do not make a second deletion wait for the first one's final sweep.
+		const env = first<{ id: string; at: number }>(
+			this
+				.exec(`SELECT id, deleted_at AS at FROM environments WHERE deleted_at IS NOT NULL
+ ORDER BY EXISTS (SELECT 1 FROM roots WHERE root > id || '/' AND root < id || '0') DESC, deleted_at LIMIT 1`),
+		);
+		if (!env) return;
+		const retry = await this.purgeBatch(project, env.id);
+		if (retry !== undefined) return retry;
+		// Sweep once more for requests that were in flight when the keys were revoked.
+		if (Date.now() < env.at + SWEEP_AFTER_MS) {
+			const next = first<{ at: number }>(
+				this.exec(
+					"SELECT MIN(deleted_at) AS at FROM environments WHERE deleted_at IS NOT NULL",
+				),
+			)!;
+			const more = first(
+				this.exec(
+					`SELECT 1 FROM environments WHERE deleted_at IS NOT NULL AND EXISTS (SELECT 1 FROM roots WHERE root > id || '/' AND root < id || '0') LIMIT 1`,
+				),
+			);
+			return more ? Date.now() : next.at + SWEEP_AFTER_MS;
+		}
+		this.exec("DELETE FROM environments WHERE id = ?", env.id);
+		return Date.now();
+	}
+
+	/** Purge revoked environments and, on Pro, send pending usage to Polar. */
 	async alarm(): Promise<void> {
-		const row = this.row();
+		const project = this.row()?.project;
+		if (!project) return;
 		const deletedAt = this.deletedAt();
-		if (row && deletedAt !== undefined)
-			return this.purge(row.project, deletedAt);
-		if (!row || row.plan !== "pro") return;
+		if (deletedAt !== undefined) return this.purge(project, deletedAt);
+		const cleanup = await this.purgeEnvironment(project);
+		// Purging a batch may have reduced the billable storage.
+		const row = this.row();
+		if (!row || this.deletedAt() !== undefined) return;
+		if (row.plan !== "pro") {
+			if (cleanup !== undefined) await this.state.storage.setAlarm(cleanup);
+			return;
+		}
 		const now = Date.now();
 		const events: PolarEvent[] = [];
 		if (row.pending)
@@ -362,7 +550,11 @@ export class PulsifyProject {
 			this.exec("SELECT pending FROM project"),
 		)!.pending;
 		await this.state.storage.setAlarm(
-			pending ? Math.min(now + INGEST_EVERY_MS, midnight) : midnight,
+			Math.min(
+				cleanup ?? midnight,
+				pending ? now + INGEST_EVERY_MS : midnight,
+				midnight,
+			),
 		);
 	}
 }
