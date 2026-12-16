@@ -1,6 +1,6 @@
 # Pulsify Studio
 
-Studio is the private Solid web app for exploring a Pulsify Cloud project. The Cloud dashboard lists environments, creates new ones and opens Studio on the selected environment. The environment switcher and document refresh both read from Cloud. A document stays at the snapshot you opened until you refresh or save.
+Studio is the private Solid web app for exploring a Pulsify Cloud project. Sign in at studio.pulsify.cloud with the emailed code, or open Studio from the Cloud dashboard, which lists and creates environments. Both share one session. The environment switcher and document refresh both read from Cloud. A document stays at the snapshot you opened until you refresh or save.
 
 ## Explore a local Pulsify Cloud
 
@@ -8,9 +8,9 @@ Run `bun run pulsify studio` alongside `bun run pulsify dev`. This opens the bun
 
 ## Run the dashboard and hosted Studio locally
 
-From the repository root, install with `bun install --frozen-lockfile`. Start `bun run dev:studio` and open [the sample project](http://localhost:5174/?demo=1). Both sample environments live in memory in the tab. Try editing `members/maya-chen`, reading the history of `role`, then previewing the v2 migration. Reload the tab to reset the samples.
+From the repository root, install with `bun install --frozen-lockfile`. Start `bun run dev:studio` and open [the sample project](http://localhost:5174/?demo=1). Both sample environments live in memory in the tab. Try editing `members/maya-chen`, reading the history of `role`, then previewing the v2 migration. `projects/aurora` links to its sub-documents through `pages`. `boards/launch` holds a counter, maps, plain text and rich text edited by four actors, and `articles/handbook` about 70,000 characters of formatted rich text. Reload the tab to reset the samples.
 
-To work against the local service, also run `bun run build` and `bun run dev:website`. Open the [dashboard](http://localhost:3000/dashboard), request a code with a local test address and enter `444444`. Use **Open Studio** on an environment. The local service runs on port 8787. Use the same hostname (`localhost`) for all three apps. If the website selected another port, set `VITE_DASHBOARD_PORT` when starting Studio.
+To work against the local service, also run `bun run build` and `bun run dev:website`. Open [Studio](http://localhost:5174), request a code with a local test address and enter `444444`. The dashboard accepts the same code and opens Studio from **Open Studio**. The local service runs on port 8787. Use the same hostname (`localhost`) for all three apps. If the website selected another port, set `VITE_DASHBOARD_PORT` when starting Studio. Studio alone needs only `bun run dev:service` and `bun run dev:studio`.
 
 ## Connect your schemas
 
@@ -33,6 +33,7 @@ Choose **Definitions** in the sidebar and open `studio.js`. Import only code you
 
 - Filter the IDs loaded in the explorer and use **Load more** for additional pages. Each environment has its own document namespace.
 - **Document** shows the stored version as a tree or JSON. Filter the tree by field, value or retention. **Schema** lists paths, types and retention for each loaded version. **History** shows retained revisions, including whole-document snapshots for fully versioned documents. Compaction can remove prior values from latest-only fields.
+- Click a field name or a value in the tree to copy it. Click a rich text value to read it with its formatting; hover a passage to see its attributes. A `sub()` field shows the child document ID as a link: click it to open the sub-document.
 - A document opens without upgrading its schema. **Read only** is the default and is restored on an environment switch or definitions import. Switch to **Write mode** to edit mutable, schema-backed strings, numbers and booleans. Constants, rich text with formatting, references, maps, untyped values and structural changes are read-only.
 - Each proposed change runs on an isolated copy using the actual schema. **Migrations** runs the loaded migration chain up to its latest version on that copy. The preview shows the changed top-level fields. Only confirmation submits the prepared rows. A concurrent change causes a conflict. Refresh and review the new state before trying again.
 

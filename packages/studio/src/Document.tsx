@@ -1,11 +1,61 @@
 import { createSignal, createMemo, For, Match, Show, Switch } from "solid-js";
 import { Icon } from "./Icon";
+import { Select } from "./Select";
 import type { Field, Inspection, Revision } from "./engine";
 import { asJSON, inspect, message } from "./client";
 export type Tab = "Document" | "Schema" | "History" | "Migrations";
 const flatten = (fields: Field[]): Field[] =>
 	fields.flatMap((f) => [f, ...flatten(f.children ?? [])]);
 const label = (field: Field) => field.path.join(".");
+const safeLink = (url: unknown) =>
+	typeof url === "string" && /^(https?:|mailto:)/i.test(url) ? url : undefined;
+const css = (value: unknown) => (typeof value === "string" ? value : undefined);
+/** Rich text as stored: each run keeps its attributes, shown on hover. */
+function RichText(props: { delta: NonNullable<Field["delta"]> }) {
+	return (
+		<div class="rich">
+			<For each={props.delta}>
+				{(run) => {
+					const a = run.attributes ?? {};
+					const header = Number(a.header) || 0;
+					const style = {
+						"font-weight": a.bold || header ? "700" : undefined,
+						"font-style": a.italic ? "italic" : undefined,
+						"text-decoration":
+							[a.underline && "underline", a.strike && "line-through"]
+								.filter(Boolean)
+								.join(" ") || undefined,
+						"font-size": header
+							? Math.max(1.05, 1.6 - header * 0.15) + "em"
+							: undefined,
+						color: css(a.color),
+						background: css(a.background),
+					};
+					const title = run.attributes ? asJSON(run.attributes) : undefined;
+					const href = safeLink(a.link);
+					return href ? (
+						<a
+							href={href}
+							target="_blank"
+							rel="noopener"
+							style={style}
+							title={title}
+						>
+							{run.insert}
+						</a>
+					) : (
+						<span classList={{ code: !!a.code }} style={style} title={title}>
+							{run.insert}
+						</span>
+					);
+				}}
+			</For>
+		</div>
+	);
+}
+/** A sub() field stores the child document ID. */
+const refOf = (f: Field) =>
+	f.ref && typeof f.value === "string" ? f.value : undefined;
 const bytes = (count: number) =>
 	count < 1024 ? count + " B" : (count / 1024).toFixed(1) + " KB";
 function SchemaArt() {
@@ -45,16 +95,31 @@ function Value(props: { field: Field }) {
 		<Show
 			when={f().children}
 			fallback={
-				<span class="literal" data-type={typeof f().value}>
-					{asJSON(f().value)}
-				</span>
+				<Show
+					when={refOf(f())}
+					fallback={
+						<span class="literal" data-type={typeof f().value}>
+							{asJSON(f().value)}
+						</span>
+					}
+				>
+					{(docId) => (
+						<span class="ref">
+							<Icon name="file" size={13} />
+							<span class="clip">{docId()}</span>
+							<Icon name="arrow" size={13} />
+						</span>
+					)}
+				</Show>
 			}
 		>
 			{(children) => (
 				<span class="summary">
 					{Array.isArray(f().value)
 						? "[ " + children().length + " items ]"
-						: "{ " + children().length + " fields }"}
+						: f().value instanceof Map
+							? "{ " + children().length + " entries }"
+							: "{ " + children().length + " fields }"}
 				</span>
 			)}
 		</Show>
@@ -66,7 +131,9 @@ export function Document(props: {
 	edit: (field: Field) => void;
 	migrate: () => void;
 	import: () => void;
-	copyJSON: () => void;
+	copy: (text: string, message: string, at?: Element) => void;
+	toast: (message: string, at?: Element) => void;
+	open: (docId: string) => void;
 }) {
 	const v = props.view;
 	const [tab, setTab] = createSignal<Tab>("Document");
@@ -75,9 +142,11 @@ export function Document(props: {
 	const [mode, setMode] = createSignal("All fields");
 	const [schema, setSchema] = createSignal(v.version);
 	const [folded, setFolded] = createSignal<string[]>([]);
+	const [preview, setPreview] = createSignal("");
 	const [history, setHistory] = createSignal<Revision[]>([]);
 	const [total, setTotal] = createSignal(0);
 	const [selected, setSelected] = createSignal<string[]>([]);
+	const [expanded, setExpanded] = createSignal(-1);
 	const [issue, setIssue] = createSignal("");
 	const [loading, setLoading] = createSignal(false);
 	const fields = flatten(v.fields ?? []);
@@ -110,6 +179,7 @@ export function Document(props: {
 	async function versions(path: string[], offset = 0) {
 		const n = ++seq;
 		setSelected(path);
+		setExpanded(-1);
 		setTab("History");
 		setIssue("");
 		if (!offset) {
@@ -205,7 +275,12 @@ export function Document(props: {
 									<Show
 										when={!json()}
 										fallback={
-											<button class="quiet" onClick={props.copyJSON}>
+											<button
+												class="quiet"
+												onClick={() =>
+													props.copy(asJSON(v.data, true), "JSON copied")
+												}
+											>
 												<Icon name="copy" />
 												Copy JSON
 											</button>
@@ -220,19 +295,15 @@ export function Document(props: {
 												onInput={(e) => setFilter(e.currentTarget.value)}
 											/>
 										</label>
-										<label class="select">
-											<Icon name="filter" size={14} />
-											<select
-												aria-label="Field history"
-												value={mode()}
-												onChange={(e) => setMode(e.currentTarget.value)}
-											>
-												<option>All fields</option>
-												<option>Versioned</option>
-												<option>Latest only</option>
-											</select>
-											<Icon name="down" size={13} />
-										</label>
+										<Select
+											label="Field history"
+											icon={<Icon name="filter" size={14} />}
+											value={mode()}
+											onChange={setMode}
+											options={["All fields", "Versioned", "Latest only"].map(
+												(value) => ({ value, label: value }),
+											)}
+										/>
 										<button
 											class="icon"
 											title={folded().length ? "Expand all" : "Collapse all"}
@@ -262,81 +333,132 @@ export function Document(props: {
 														mode() === "All fields" && !filter();
 													const collapsed = () =>
 														grouped() && folded().includes(key);
+													const edits = () => props.write && f.editable;
+													const child = refOf(f);
 													return (
-														<div
-															class="row"
-															classList={{
-																child: f.path.length > 1 && grouped(),
-																editable: props.write && f.editable,
-															}}
-														>
-															<button
-																class="key"
-																title={label(f)}
-																style={{
-																	"padding-left":
-																		(grouped()
-																			? Math.min(7, f.path.length - 1) * 18
-																			: 0) + "px",
+														<>
+															<div
+																class="row"
+																classList={{
+																	child: f.path.length > 1 && grouped(),
+																	editable: props.write && f.editable,
 																}}
-																disabled={!f.children || !grouped()}
-																onClick={() => toggle(key)}
 															>
 																<span
-																	class="caret"
-																	classList={{ open: !collapsed() }}
-																>
-																	{f.children ? (
-																		<Icon name="chevron" size={13} />
-																	) : f.path.length > 1 && grouped() ? (
-																		<i />
-																	) : null}
-																</span>
-																<span class="clip">
-																	{grouped() ? f.path.at(-1) : label(f)}
-																</span>
-																{f.locked && <Icon name="lock" size={12} />}
-															</button>
-															<button
-																class="value"
-																disabled={!props.write || !f.editable}
-																onClick={() => props.edit(f)}
-																title={
-																	props.write && f.editable
-																		? "Edit " + label(f)
-																		: undefined
-																}
-															>
-																<Value field={f} />
-																{props.write && f.editable && (
-																	<Icon name="pen" size={14} />
-																)}
-															</button>
-															<span>
-																<span class="type" data-type={f.type}>
-																	{f.type}
-																</span>
-															</span>
-															<span class="tracking">
-																<Show
-																	when={f.tracked}
-																	fallback={
-																		<span class="dash" title="Last value only">
-																			–
-																		</span>
-																	}
+																	class="key"
+																	style={{
+																		"padding-left":
+																			(grouped()
+																				? Math.min(7, f.path.length - 1) * 18
+																				: 0) + "px",
+																	}}
 																>
 																	<button
-																		class="history-icon"
-																		aria-label={"History of " + label(f)}
-																		title="Versioned · view history"
-																		onClick={() => void versions(f.path)}
+																		class="caret"
+																		classList={{ open: !collapsed() }}
+																		aria-label={
+																			f.children
+																				? "Toggle " + label(f)
+																				: undefined
+																		}
+																		disabled={!f.children || !grouped()}
+																		onClick={() => toggle(key)}
 																	>
-																		<Icon name="history" size={16} />
+																		{f.children ? (
+																			<Icon name="chevron" size={13} />
+																		) : f.path.length > 1 && grouped() ? (
+																			<i />
+																		) : null}
 																	</button>
-																</Show>
-															</span>
-														</div>
+																	<button
+																		class="name"
+																		title={"Copy " + label(f)}
+																		onClick={(e) =>
+																			props.copy(
+																				label(f),
+																				"Copied!",
+																				e.currentTarget,
+																			)
+																		}
+																	>
+																		<span class="clip">
+																			{grouped() ? f.path.at(-1) : label(f)}
+																		</span>
+																	</button>
+																	{f.locked && <Icon name="lock" size={12} />}
+																</span>
+																<button
+																	class="value"
+																	onClick={(e) => {
+																		if (child) return props.open(child);
+																		if (edits()) return props.edit(f);
+																		if (f.delta)
+																			return setPreview((k) =>
+																				k === key ? "" : key,
+																			);
+																		props.copy(
+																			typeof f.value === "string"
+																				? f.value
+																				: asJSON(f.value, true),
+																			"Copied!",
+																			e.currentTarget,
+																		);
+																	}}
+																	title={
+																		child
+																			? "Open " + child
+																			: f.delta
+																				? "Show formatted text"
+																				: edits()
+																					? "Edit " + label(f)
+																					: typeof f.value === "string"
+																						? f.value.slice(0, 500)
+																						: asJSON(f.value).slice(0, 500)
+																	}
+																>
+																	<Value field={f} />
+																	{edits() && <Icon name="pen" size={14} />}
+																</button>
+																<span>
+																	<span
+																		class="type"
+																		data-type={f.ref ? "ref" : f.type}
+																		title={
+																			f.ref
+																				? "Sub-document of kind " + f.type
+																				: f.type
+																		}
+																	>
+																		{f.type}
+																	</span>
+																</span>
+																<span class="tracking">
+																	<Show
+																		when={f.tracked}
+																		fallback={
+																			<span
+																				class="dash"
+																				title="Last value only"
+																			>
+																				–
+																			</span>
+																		}
+																	>
+																		<button
+																			class="history-icon"
+																			aria-label={"History of " + label(f)}
+																			title="Versioned · view history"
+																			onClick={() => void versions(f.path)}
+																		>
+																			<Icon name="history" size={16} />
+																		</button>
+																	</Show>
+																</span>
+															</div>
+															<Show when={f.delta && preview() === key}>
+																<RichText delta={f.delta!} />
+															</Show>
+														</>
 													);
 												}}
 											</For>
@@ -357,23 +479,18 @@ export function Document(props: {
 							<Match when={tab() === "Schema"}>
 								<div class="toolbar">
 									<h3>{v.kind}</h3>
-									<label class="select">
-										<select
-											aria-label="Schema version"
-											value={schema()}
-											onChange={(e) => setSchema(+e.currentTarget.value)}
-										>
-											<For each={v.schemas}>
-												{(_, i) => (
-													<option value={i() + 1}>
-														Version {i() + 1}
-														{i() + 1 === v.version ? " · stored" : ""}
-													</option>
-												)}
-											</For>
-										</select>
-										<Icon name="down" />
-									</label>
+									<Select
+										label="Schema version"
+										value={schema()}
+										onChange={setSchema}
+										options={(v.schemas ?? []).map((_, i) => ({
+											value: i + 1,
+											label:
+												"Version " +
+												(i + 1) +
+												(i + 1 === v.version ? " · stored" : ""),
+										}))}
+									/>
 								</div>
 								<div class="grid-scroll">
 									<div class="grid">
@@ -410,73 +527,112 @@ export function Document(props: {
 							<Match when={tab() === "History"}>
 								<div class="toolbar">
 									<h3>Version history</h3>
-									<label class="select">
-										<select
-											aria-label="Versioned field"
-											value={asJSON(selected())}
-											onChange={(e) =>
-												void versions(JSON.parse(e.currentTarget.value))
-											}
-										>
-											<Show when={v.whole || !tracked.length}>
-												<option value="[]">Document</option>
-											</Show>
-											<For each={tracked}>
-												{(f) => (
-													<option value={asJSON(f.path)}>{label(f)}</option>
-												)}
-											</For>
-										</select>
-										<Icon name="down" />
-									</label>
+									<Select
+										label="Versioned field"
+										value={asJSON(selected())}
+										onChange={(path) => void versions(JSON.parse(path))}
+										options={[
+											...(v.whole || !tracked.length
+												? [{ value: "[]", label: "Document" }]
+												: []),
+											...tracked.map((f) => ({
+												value: asJSON(f.path),
+												label: label(f),
+											})),
+										]}
+									/>
 								</div>
-								<div class="scroll detail">
+								<div class="grid-scroll">
 									<Show when={!tracked.length && !v.whole}>
-										<p>
+										<p class="dim">
 											Only retained transactions are available. Latest-only
 											fields have no per-value history.
 										</p>
 									</Show>
 									<Show when={issue()}>
-										<p class="problem">{issue()}</p>
+										<p class="dim problem">{issue()}</p>
 									</Show>
-									<Show when={loading()}>Replaying history…</Show>
-									<For each={history()}>
-										{(item, index) => (
-											<section class="revision">
-												<div class="line">
-													<strong>
-														{item.migration
-															? "Migration"
-															: index() === 0
-																? "Latest revision"
-																: "Revision " + (total() - index())}
-													</strong>
-													<small>
-														{item.time
-															? new Date(item.time).toLocaleString()
-															: "No timestamp"}
-													</small>
-												</div>
-												<Show when={"value" in item}>
-													<pre>{asJSON(item.value, true)}</pre>
-												</Show>
-												<small>
-													Actor {item.actor} · Clock {item.clock}
-												</small>
-											</section>
-										)}
-									</For>
+									<div class="grid">
+										<div class="row heading revisions">
+											<span>Revision</span>
+											<span>Value</span>
+											<span>Actor</span>
+											<span>Clock</span>
+											<span>Date</span>
+										</div>
+										<For each={history()}>
+											{(item, index) => {
+												const object =
+													!!item.value && typeof item.value === "object";
+												return (
+													<>
+														<div class="row revisions">
+															<span class="number">
+																{item.migration
+																	? "Migration"
+																	: "#" + (total() - index())}
+																<Show when={index() === 0}>
+																	<span class="type">latest</span>
+																</Show>
+															</span>
+															<button
+																class="value"
+																disabled={!("value" in item)}
+																title={object ? "Show value" : "Copy value"}
+																onClick={(e) =>
+																	object
+																		? setExpanded((n) =>
+																				n === index() ? -1 : index(),
+																			)
+																		: props.copy(
+																				typeof item.value === "string"
+																					? item.value
+																					: asJSON(item.value),
+																				"Copied!",
+																				e.currentTarget,
+																			)
+																}
+															>
+																<span
+																	class="literal"
+																	data-type={typeof item.value}
+																>
+																	{"value" in item ? asJSON(item.value) : "–"}
+																</span>
+															</button>
+															<span>{item.actor}</span>
+															<span>{item.clock}</span>
+															<span class="clip">
+																{item.time
+																	? new Date(item.time).toLocaleString()
+																	: "–"}
+															</span>
+														</div>
+														<Show when={object && expanded() === index()}>
+															<pre class="expanded">
+																{asJSON(item.value, true)}
+															</pre>
+														</Show>
+													</>
+												);
+											}}
+										</For>
+									</div>
+									<Show when={loading()}>
+										<p class="dim">Replaying history…</p>
+									</Show>
 									<Show when={history().length < total()}>
-										<button
-											class="link"
-											disabled={loading()}
-											onClick={() =>
-												void versions(selected(), history().length)
-											}
-										>
-											Load older revisions
-										</button>
+										<p class="dim">
+											<button
+												class="link"
+												disabled={loading()}
+												onClick={() =>
+													void versions(selected(), history().length)
+												}
+											>
+												Load older revisions
+											</button>
+										</p>
 									</Show>
 								</div>
 							</Match>
@@ -486,26 +642,45 @@ export function Document(props: {
 									<Show when={pending}>
 										<button
 											class="primary"
-											disabled={!props.write}
-											onClick={props.migrate}
+											aria-disabled={!props.write}
+											title={
+												props.write
+													? undefined
+													: "Switch to write mode to run the migration"
+											}
+											onClick={(e) =>
+												props.write
+													? props.migrate()
+													: props.toast(
+															"Switch to write mode to run the migration",
+															e.currentTarget,
+														)
+											}
 										>
 											Preview migration
 										</button>
 									</Show>
 								</div>
-								<div class="scroll detail">
-									<p>
+								<div class="grid-scroll">
+									<p class="dim">
 										{pending
 											? props.write
 												? "Preview the result before saving."
 												: "Switch to write mode to preview and apply the pending migrations."
 											: "Up to date with the loaded definition."}
 									</p>
-									<For each={v.schemas}>
-										{(s, i) => (
-											<section class="revision">
-												<div class="line">
-													<strong>Version {i() + 1}</strong>
+									<div class="grid">
+										<div class="row heading migrations">
+											<span>Version</span>
+											<span>Status</span>
+											<span>Paths</span>
+											<span>Fingerprint</span>
+											<span />
+										</div>
+										<For each={v.schemas}>
+											{(s, i) => (
+												<div class="row migrations">
+													<span class="number">v{i() + 1}</span>
 													<span class={i() + 1 > v.version ? "gold" : "teal"}>
 														{i() + 1 === v.version
 															? "Stored"
@@ -513,21 +688,30 @@ export function Document(props: {
 																? "Pending"
 																: "Previous"}
 													</span>
+													<span>{s.fields.length}</span>
+													<button
+														class="value"
+														title="Copy fingerprint"
+														onClick={(e) =>
+															props.copy(s.id, "Copied!", e.currentTarget)
+														}
+														disabled={!s.id}
+													>
+														<span class="literal">{s.id || "Untyped"}</span>
+													</button>
+													<button
+														class="link"
+														onClick={() => {
+															setSchema(i() + 1);
+															setTab("Schema");
+														}}
+													>
+														Schema <Icon name="arrow" />
+													</button>
 												</div>
-												<p>{s.fields.length} schema paths</p>
-												<code>{s.id || "Untyped"}</code>
-												<button
-													class="link"
-													onClick={() => {
-														setSchema(i() + 1);
-														setTab("Schema");
-													}}
-												>
-													Inspect schema <Icon name="arrow" />
-												</button>
-											</section>
-										)}
-									</For>
+											)}
+										</For>
+									</div>
 								</div>
 							</Match>
 						</Switch>

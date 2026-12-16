@@ -36,6 +36,10 @@ export type Field = {
 	editable: boolean;
 	value: unknown;
 	children?: Field[];
+	/** A sub() field: its value is the ID of a child document of kind `type`. */
+	ref?: true;
+	/** Rich text with its formatting, read from the pulse. */
+	delta?: { insert: string; attributes?: Record<string, unknown> }[];
 };
 export type LayoutInfo = {
 	type: string;
@@ -91,7 +95,7 @@ export function parseDocument(id: string, buffer: ArrayBuffer): Stored {
 	return { id, vv, rows };
 }
 function typeOf(layout?: PulseLayout, value?: unknown): string {
-	if (layout?.sub) return "ref · " + layout.sub.kind;
+	if (layout?.sub) return layout.sub.kind;
 	if (layout?.counter) return "counter";
 	if (layout?.plainText) return "plainText";
 	if (layout?.richText) return "richText";
@@ -169,6 +173,7 @@ function fieldsOf(
 				locked: fixed,
 				editable: !!layout && !fixed && primitives.includes(typeof v),
 			};
+			if (layout?.sub) field.ref = true;
 			if (v && typeof v === "object" && !(v instanceof Uint8Array))
 				field.children = fieldsOf(
 					data,
@@ -181,6 +186,20 @@ function fieldsOf(
 		});
 }
 
+/** Snapshots hold rich text as a string: read its formatting from the pulse. */
+function addDeltas(fields: Field[], pulse: unknown) {
+	for (const field of fields) {
+		if (field.children) addDeltas(field.children, pulse);
+		if (field.type !== "richText") continue;
+		let node: any = pulse;
+		for (const key of field.path)
+			node =
+				node instanceof Map
+					? [...node].find(([k]) => String(k) === key)?.[1]
+					: node?.[key];
+		if (typeof node?.toDelta === "function") field.delta = node.toDelta();
+	}
+}
 /** Read the highest stored schema identity before choosing a definition. Never run
  * a newer migration just to display an old document. */
 function metadata(stored: Stored): Inspection {
@@ -277,6 +296,7 @@ export class Inspector {
 				info.latest = def.migrations.length + 1;
 				info.data = data;
 				info.fields = fieldsOf(data, current);
+				addDeltas(info.fields, pulse);
 				info.whole = !!current.compiledSchema?.root.versioned;
 				info.schemas =
 					def.migrationChain?.schemaIds.map((id, i) => ({

@@ -9,6 +9,8 @@ import {
 } from "solid-js";
 import { render } from "solid-js/web";
 import { Icon } from "./Icon";
+import { Select } from "./Select";
+import { SignIn } from "./SignIn";
 import { Explorer } from "./Explorer";
 import { Document } from "./Document";
 import { Definitions, Editor } from "./Dialogs";
@@ -32,6 +34,9 @@ import "./studio.css";
 
 const query = new URLSearchParams(location.search);
 const demo = !local && query.has("demo");
+// The emailed link of a sign-in started in Studio comes back here.
+const expired = query.get("login") === "expired";
+if (query.has("login")) history.replaceState(null, "", "/");
 
 function App() {
 	const [session, setSession] = createSignal<Session>();
@@ -42,7 +47,9 @@ function App() {
 	const [view, setView] = createSignal<Inspection>();
 	const [catalog, setCatalog] = createSignal<string[]>([]);
 	const [notice, setNotice] = createSignal("");
+	const [anchor, setAnchor] = createSignal<{ x: number; y: number }>();
 	const [failure, setFailure] = createSignal("");
+	const [signedOut, setSignedOut] = createSignal(false);
 	const [modal, setModal] = createSignal<"definitions" | "migrate" | Field>();
 	let sample: Promise<string[]>;
 	let request = 0;
@@ -52,17 +59,20 @@ function App() {
 		setDrawer(false);
 		setModal("definitions");
 	};
-	function toast(info: string) {
+	/** Shows a message, centered above `at` when given. */
+	function toast(info: string, at?: Element) {
 		window.clearTimeout(timeout);
+		const box = at?.getBoundingClientRect();
+		setAnchor(box && { x: box.left + box.width / 2, y: box.top });
 		setNotice(info);
 		timeout = window.setTimeout(() => setNotice(""), 2600);
 	}
-	async function copy(text: string, label: string) {
+	async function copy(text: string, info: string, at?: Element) {
 		try {
 			await navigator.clipboard.writeText(text);
-			toast(label + " copied");
+			toast(info, at);
 		} catch {
-			toast("Clipboard unavailable");
+			toast("Clipboard unavailable", at);
 		}
 	}
 	function failed(e: unknown) {
@@ -76,6 +86,7 @@ function App() {
 			setCatalog([]);
 			setId("");
 			dispose();
+			setSignedOut(true);
 		}
 		setFailure(message(e));
 	}
@@ -105,7 +116,14 @@ function App() {
 	async function start() {
 		try {
 			if (demo) {
-				setCatalog(["Member", "Project", "Preferences"]);
+				setCatalog([
+					"Member",
+					"Project",
+					"Page",
+					"Board",
+					"Article",
+					"Preferences",
+				]);
 				setSession({
 					project: "Sample project",
 					environments: [
@@ -231,25 +249,17 @@ function App() {
 								<Icon name={local ? "server" : "cube"} />
 								{local ? "Local Cloud" : s().project}
 							</span>
-							<label class="select environment">
-								<i />
-								<select
-									value={environment()?.id}
-									aria-label={local ? "Local project" : "Environment"}
-									onChange={(e) =>
-										change(
-											s().environments.find(
-												(env) => env.id === e.currentTarget.value,
-											)!,
-										)
-									}
-								>
-									<For each={s().environments}>
-										{(env) => <option value={env.id}>{env.name}</option>}
-									</For>
-								</select>
-								<Icon name="switch" size={15} />
-							</label>
+							<Select
+								class="environment"
+								label={local ? "Local project" : "Environment"}
+								icon={<i />}
+								value={environment()!}
+								onChange={change}
+								options={s().environments.map((env) => ({
+									value: env,
+									label: env.name,
+								}))}
+							/>
 						</>
 					)}
 				</Show>
@@ -290,21 +300,42 @@ function App() {
 						<Icon name="layers" size={45} />
 						<h1>Pulsify Studio</h1>
 						<Show when={failure()} fallback={<p>Connecting…</p>}>
-							<p>{failure()}</p>
+							<Show when={!signedOut() || local}>
+								<p>{failure()}</p>
+							</Show>
 							<Show
-								when={!local}
+								when={!signedOut() || local}
 								fallback={
-									<a class="primary" href="/">
-										Reopen Studio
-									</a>
+									<>
+										<SignIn
+											expired={expired}
+											signedIn={() => {
+												setSignedOut(false);
+												setFailure("");
+												void start();
+											}}
+										/>
+										<a class="link" href="/?demo=1">
+											Explore sample data <Icon name="arrow" />
+										</a>
+									</>
 								}
 							>
-								<a class="primary" href={dashboard}>
-									Open dashboard <Icon name="external" />
-								</a>
-								<a class="link" href="/?demo=1">
-									Explore sample data <Icon name="arrow" />
-								</a>
+								<Show
+									when={!local}
+									fallback={
+										<a class="primary" href="/">
+											Reopen Studio
+										</a>
+									}
+								>
+									<a class="primary" href={dashboard}>
+										Open dashboard <Icon name="external" />
+									</a>
+									<a class="link" href="/?demo=1">
+										Explore sample data <Icon name="arrow" />
+									</a>
+								</Show>
 							</Show>
 						</Show>
 					</div>
@@ -390,7 +421,7 @@ function App() {
 										class="icon"
 										aria-label="Copy document ID"
 										title="Copy document ID"
-										onClick={() => void copy(id(), "Document ID")}
+										onClick={() => void copy(id(), "Document ID copied")}
 									>
 										<Icon name="copy" />
 									</button>
@@ -421,7 +452,9 @@ function App() {
 									{(v) => (
 										<Document
 											view={v}
-											copyJSON={() => void copy(asJSON(v.data, true), "JSON")}
+											copy={(text, info, at) => void copy(text, info, at)}
+											toast={toast}
+											open={(docId) => void open(env, docId)}
 											write={write()}
 											edit={(f) => setModal(f)}
 											migrate={() => setModal("migrate")}
@@ -454,7 +487,17 @@ function App() {
 				</Match>
 			</Switch>
 			<Show when={notice()}>
-				<div role="status" class="toast">
+				<div
+					role="status"
+					class="toast"
+					classList={{ anchored: !!anchor() }}
+					style={
+						anchor() && {
+							left: anchor()!.x + "px",
+							top: anchor()!.y + "px",
+						}
+					}
+				>
 					{notice()}
 				</div>
 			</Show>

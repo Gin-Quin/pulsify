@@ -27,12 +27,12 @@ export default function CloudStudio() {
 			</p>
 			<h2 id="open">Choose an environment</h2>
 			<p>
-				Sign in to the <a href="/dashboard">dashboard</a>. Under{" "}
-				<strong>Environments</strong>, choose <strong>Open Studio</strong> next
-				to the environment you want to inspect.{" "}
-				<a href="https://studio.pulsify.cloud">Studio</a> uses the same session.
-				You can also create an environment in the dashboard. Save its
-				credentials when they appear.
+				Open <a href="https://studio.pulsify.cloud">Studio</a> and sign in with
+				the code emailed to your account address. Choose the environment in the
+				header. From the <a href="/dashboard">dashboard</a>, under{" "}
+				<strong>Environments</strong>, <strong>Open Studio</strong> opens it on
+				that environment with the same session. Create environments in the
+				dashboard and save their credentials when they appear.
 			</p>
 			<p>
 				Choose a root in the explorer and open a document. The filter searches
@@ -79,6 +79,11 @@ export default function CloudStudio() {
 					<strong>Schema</strong> lists field paths, layouts and retention for
 					each version in the loaded definition. The stored version is marked in
 					the selector.
+				</li>
+				<li>
+					Click a field name or a value in the tree to copy it. A{" "}
+					<code>sub()</code> field shows the ID of its sub-document as a link
+					that opens it.
 				</li>
 				<li>
 					<strong>History</strong> shows retained revisions for a field. A fully

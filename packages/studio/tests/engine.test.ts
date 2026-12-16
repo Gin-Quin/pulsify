@@ -134,3 +134,50 @@ test("plain text and counters use Pulsify operations while formatted content sta
 	});
 	next.close();
 });
+
+test("sub() fields expose child IDs that open as their own documents", () => {
+	const store = makeSample();
+	const project = new Inspector(store.get("projects/aurora")!, samples);
+	const pages = project.view.fields?.find((f) => f.path[0] === "pages");
+	expect(
+		pages?.children?.map((f) => [f.value, f.type, f.ref, f.editable]),
+	).toEqual([
+		["projects/aurora/brief", "Page", true, false],
+		["projects/aurora/roadmap", "Page", true, false],
+	]);
+	project.close();
+	const page = new Inspector(store.get("projects/aurora/brief")!, samples);
+	expect(page.view.data).toMatchObject({ kind: "Page", title: "Brief" });
+	page.close();
+});
+
+test("the sample board is edited by several actors", () => {
+	const board = new Inspector(makeSample().get("boards/launch")!, samples);
+	expect(board.view.actors).toBe(4);
+	expect(board.view.data).toMatchObject({
+		likes: 5,
+		notes: "Agenda: scope, risks, owners",
+		description: "Ship the beta in March",
+	});
+	expect(board.history(["likes"]).items.map((r) => r.value)).toEqual([
+		5, 6, 5, 2,
+	]);
+	board.close();
+});
+
+test("rich text fields carry their formatting", () => {
+	const article = new Inspector(
+		makeSample().get("articles/handbook")!,
+		samples,
+	);
+	const body = article.view.fields?.find((f) => f.path[0] === "body");
+	expect((body?.value as string).length).toBeGreaterThan(70_000);
+	expect(body?.delta?.map((run) => run.insert).join("")).toBe(
+		body?.value as string,
+	);
+	expect(body?.delta).toContainEqual({
+		insert: "Pulsify",
+		attributes: { link: "https://pulsify.cloud", bold: true },
+	});
+	article.close();
+});

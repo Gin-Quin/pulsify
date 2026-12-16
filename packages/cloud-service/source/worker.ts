@@ -227,7 +227,12 @@ async function account(
 	action: string,
 ): Promise<Response> {
 	const isStudio = action === "studio" || action.startsWith("studio/");
+	// Studio signs in with the same emailed code as the dashboard.
+	const studioLogin =
+		(action === "login" || action === "code") &&
+		request.headers.get("Origin") === studioOrigin(env);
 	const headers = cors(env);
+	if (studioLogin) headers["Access-Control-Allow-Origin"] = studioOrigin(env);
 	if (isStudio) {
 		headers["Access-Control-Allow-Origin"] = studioOrigin(env);
 		headers["Access-Control-Allow-Headers"] = "Content-Type, X-Pulsify-Mode";
@@ -244,6 +249,10 @@ async function account(
 		const url = new URL(request.url);
 		const email = url.searchParams.get("email")?.toLowerCase() ?? "";
 		const token = url.searchParams.get("token") ?? "";
+		const home =
+			url.searchParams.get("to") === "studio"
+				? studioOrigin(env) + "/"
+				: env.DASHBOARD_URL;
 		const project = EMAIL.test(email)
 			? await call<string | null>(
 					env.ACCOUNTS.get(env.ACCOUNTS.idFromName(email)),
@@ -251,12 +260,11 @@ async function account(
 					token,
 				)
 			: null;
-		if (!project)
-			return Response.redirect(`${env.DASHBOARD_URL}?login=expired`, 302);
+		if (!project) return Response.redirect(`${home}?login=expired`, 302);
 		return new Response(null, {
 			status: 302,
 			headers: {
-				Location: env.DASHBOARD_URL,
+				Location: home,
 				"Set-Cookie": await signIn(env, project, email),
 			},
 		});
@@ -287,7 +295,7 @@ async function account(
 			await sendLoginLink(
 				env,
 				email,
-				`${env.API_URL}/account/verify?email=${encodeURIComponent(email)}&token=${login.token}`,
+				`${env.API_URL}/account/verify?email=${encodeURIComponent(email)}&token=${login.token}${studioLogin ? "&to=studio" : ""}`,
 				login.code,
 			);
 		// The same answer whether the address has an account or was just mailed.

@@ -252,6 +252,53 @@ test("the emailed code signs in like the link, with a daily limit of wrong codes
 	expect((await typed("444444", "grace@example.com")).status).toBe(400);
 });
 
+test("Studio signs in with the emailed code, and its link returns to Studio", async () => {
+	const { env } = environment();
+	const studio = { Origin: "https://studio.pulsify.cloud" };
+	const sent = await handleServiceRequest(
+		post("/account/login", { email: "ada@example.com" }, studio),
+		env,
+	);
+	expect(sent.headers.get("Access-Control-Allow-Origin")).toBe(studio.Origin);
+	const link = emails[0]!.text.match(/https:\/\/\S+/)![0];
+	expect(link).toEndWith("&to=studio");
+	const verified = await handleServiceRequest(new Request(link), env);
+	expect(verified.headers.get("Location")).toBe(`${studio.Origin}/`);
+	const expired = await handleServiceRequest(
+		new Request(
+			`${API}/account/verify?email=a%40example.com&token=x&to=studio`,
+		),
+		env,
+	);
+	expect(expired.headers.get("Location")).toBe(
+		`${studio.Origin}/?login=expired`,
+	);
+
+	await handleServiceRequest(
+		post("/account/login", { email: "grace@example.com" }, studio),
+		env,
+	);
+	const code = emails[1]!.subject.slice(0, 6);
+	const signedIn = await handleServiceRequest(
+		post("/account/code", { email: "grace@example.com", code }, studio),
+		env,
+	);
+	expect(signedIn.status).toBe(204);
+	expect(signedIn.headers.get("Access-Control-Allow-Origin")).toBe(
+		studio.Origin,
+	);
+	const cookie = signedIn.headers.get("Set-Cookie")!.split(";")[0]!;
+	const session = await handleServiceRequest(
+		new Request(`${API}/account/studio`, {
+			headers: { ...studio, Cookie: cookie },
+		}),
+		env,
+	);
+	expect(await session.json()).toMatchObject({
+		environments: [{ id: "production" }],
+	});
+});
+
 test("bad links, other origins and missing sessions are refused", async () => {
 	const { env } = environment();
 	await signUp(env);

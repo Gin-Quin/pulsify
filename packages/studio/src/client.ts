@@ -44,17 +44,34 @@ export async function cloud<T>(
 	});
 	if (!local && response.status === 401)
 		throw new SignedOut("Sign in to Pulsify Cloud to continue.");
-	if (!response.ok) {
-		const { error } = await response.json().catch(() => ({}));
-		throw new Error(
-			typeof error === "string"
-				? error
-				: (error?.message ?? "Pulsify Cloud could not complete this request."),
-		);
-	}
+	await failure(response);
 	return path === "/document" && !frame
 		? ((await response.arrayBuffer()) as T)
 		: response.json();
+}
+
+async function failure(response: Response) {
+	if (response.ok) return;
+	const { error } = await response.json().catch(() => ({}));
+	throw new Error(
+		typeof error === "string"
+			? error
+			: (error?.message ?? "Pulsify Cloud could not complete this request."),
+	);
+}
+/** The dashboard's sign-in: `login` emails a code, `code` sets the session cookie. */
+export async function account(
+	action: "login" | "code",
+	body: Record<string, string>,
+) {
+	await failure(
+		await fetch(api + "/account/" + action, {
+			method: "POST",
+			credentials: "include",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify(body),
+		}),
+	);
 }
 
 let worker: Worker | undefined;
