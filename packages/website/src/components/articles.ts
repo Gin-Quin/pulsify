@@ -16,6 +16,18 @@ export interface Article {
  */
 export const articles: Article[] = [
 	{
+		path: "/blog/introducing-pulsify-studio",
+		title:
+			"Introducing Pulsify Studio: browse, edit and migrate your local-first documents",
+		description:
+			"Pulsify Studio is a data browser for Pulsify Cloud and local projects. Explore documents by environment, read schemas and retained history, and preview edits and migrations before saving.",
+		date: "2026-12-16",
+		readingTime: "5 min read",
+		image: "/images/blog/pulsify-studio.png",
+		imageAlt:
+			"Pulsify Studio interface shown as a floating glass panel tilted in perspective, with a thin orbital ring behind it, a cyan light beam and two faceted crystals in cyan and violet",
+	},
+	{
 		path: "/blog/full-stack-nextjs-without-crud-local-first",
 		title:
 			"Building a full-stack Next.js app without CRUD: how local-first replaces your API layer",

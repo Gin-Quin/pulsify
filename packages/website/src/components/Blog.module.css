@@ -358,3 +358,36 @@
 		padding: var(--space-4);
 	}
 }
+
+/* Product screenshot inside an article. Click opens the full-size image. */
+.shot {
+	margin: var(--space-5) 0;
+}
+
+.shot a {
+	display: block;
+	border: var(--border-width) solid var(--color-border);
+	border-radius: var(--radius-md);
+	overflow: hidden;
+	box-shadow: var(--shadow-card);
+}
+
+.shot img {
+	display: block;
+	width: 100%;
+	height: auto;
+}
+
+.shot figcaption {
+	margin-top: var(--space-2);
+	font-size: var(--font-size-xs);
+	color: var(--color-text-muted);
+	text-align: center;
+}
+
+/* Full-window captures are wider than the prose column when there is room. */
+@media (min-width: 1100px) {
+	.wide {
+		margin-inline: -7rem;
+	}
+}
